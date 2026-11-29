@@ -5,6 +5,13 @@
     <link>https://limare.app/</link>
     <description>Limare release updates</description>
     <item>
+      <title>Limare 0.1.16</title>
+      <pubDate>Sun, 29 Nov 2026 13:55:04 +0000</pubDate>
+      <sparkle:releaseNotesLink>https://github.com/Maqiaogongmin/Limare/releases/tag/v0.1.16</sparkle:releaseNotesLink>
+      <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+      <enclosure url="https://github.com/Maqiaogongmin/Limare/releases/download/v0.1.16/Limare.dmg" length="89709620" type="application/octet-stream" sparkle:version="17" sparkle:shortVersionString="0.1.16" sparkle:edSignature="4VofS5yHyh/lJlGrJ6+VOH5jEvhx/6/OMWKJn8HbBKMAQk6zVAHc/hRJFP6ZoMd5m+4vn0MvphLrfxIyxXY6DA==" />
+    </item>
+    <item>
       <title>Limare 0.1.15</title>
       <pubDate>Tue, 24 Nov 2026 09:07:28 +0000</pubDate>
       <sparkle:releaseNotesLink>https://github.com/Maqiaogongmin/Limare/releases/tag/v0.1.15</sparkle:releaseNotesLink>
