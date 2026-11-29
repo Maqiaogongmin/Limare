@@ -5,6 +5,7 @@ public enum WorkSurfaceKind: String, Codable, Sendable, CaseIterable, Identifiab
     case browser
     case files
     case changes
+    case voiceTranscript
 
     public var id: String { rawValue }
 
@@ -16,6 +17,8 @@ public enum WorkSurfaceKind: String, Codable, Sendable, CaseIterable, Identifiab
             return String(localized: "Files")
         case .changes:
             return String(localized: "Changes")
+        case .voiceTranscript:
+            return String(localized: "Voice Transcript")
         }
     }
 
@@ -27,6 +30,8 @@ public enum WorkSurfaceKind: String, Codable, Sendable, CaseIterable, Identifiab
             return "folder"
         case .changes:
             return "plus.forwardslash.minus"
+        case .voiceTranscript:
+            return "text.bubble"
         }
     }
 }

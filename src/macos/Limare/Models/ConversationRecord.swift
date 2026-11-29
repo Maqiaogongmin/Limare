@@ -50,6 +50,105 @@ struct CompactionMarker: Codable, Equatable, Sendable {
     let date: Date
 }
 
+struct VoiceCallTurn: Codable, Identifiable, Equatable, Sendable {
+    enum Speaker: String, Codable, Sendable {
+        case user
+        case assistant
+    }
+
+    let id: UUID
+    let speaker: Speaker
+    let text: String
+    let timestamp: Date
+
+    init(id: UUID = UUID(), speaker: Speaker, text: String, timestamp: Date = Date()) {
+        self.id = id
+        self.speaker = speaker
+        self.text = text
+        self.timestamp = timestamp
+    }
+}
+
+struct VoiceCallRecord: Codable, Identifiable, Equatable, Sendable {
+    let id: UUID
+    let afterMessageID: UUID?
+    let artifactID: UUID?
+    let startedAt: Date
+    let endedAt: Date
+    let modelName: String
+    let turns: [VoiceCallTurn]
+
+    init(
+        id: UUID = UUID(),
+        afterMessageID: UUID? = nil,
+        artifactID: UUID? = nil,
+        startedAt: Date,
+        endedAt: Date,
+        modelName: String,
+        turns: [VoiceCallTurn]
+    ) {
+        self.id = id
+        self.afterMessageID = afterMessageID
+        self.artifactID = artifactID
+        self.startedAt = startedAt
+        self.endedAt = endedAt
+        self.modelName = modelName
+        self.turns = turns
+    }
+
+    var durationSeconds: Int {
+        max(0, Int(endedAt.timeIntervalSince(startedAt).rounded()))
+    }
+
+    var formattedDuration: String {
+        let total = durationSeconds
+        if total < 60 {
+            return String(localized: "\(total)s")
+        }
+        let minutes = total / 60
+        let seconds = total % 60
+        if seconds == 0 {
+            return String(localized: "\(minutes)m")
+        }
+        return String(localized: "\(minutes)m \(seconds)s")
+    }
+
+    var previewText: String? {
+        if let userTurn = turns.first(where: { $0.speaker == .user && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
+            return userTurn.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if let firstTurn = turns.first(where: { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
+            return firstTurn.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return nil
+    }
+
+    func markdownDocument() -> String {
+        let dateFormatter = DateFormatter()
+        dateFormatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        let timeFormatter = DateFormatter()
+        timeFormatter.dateFormat = "HH:mm:ss"
+
+        var lines: [String] = [
+            "# Voice Transcript",
+            "- Model: \(modelName)",
+            "- Started: \(dateFormatter.string(from: startedAt))",
+            "- Duration: \(durationSeconds)s",
+            "- Turns: \(turns.count)",
+            "",
+        ]
+        for turn in turns {
+            let trimmed = turn.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            let speakerLabel = turn.speaker == .user ? "User" : "Assistant"
+            lines.append("**\(speakerLabel)** (\(timeFormatter.string(from: turn.timestamp))):")
+            lines.append(trimmed)
+            lines.append("")
+        }
+        return lines.joined(separator: "\n")
+    }
+}
+
 struct ConversationRecord: Identifiable, Codable, Equatable, Sendable {
     static let currentSchemaVersion = 6
     /// Stored as the title of a conversation that has none yet; shown as `displayTitle`.
@@ -94,6 +193,8 @@ struct ConversationRecord: Identifiable, Codable, Equatable, Sendable {
     var retractedRecoveryRunID: UUID?
     /// Finished Compact commands, oldest first.
     var compactionMarkers: [CompactionMarker] = []
+    /// Completed or interrupted live voice call transcripts, oldest first.
+    var voiceCallRecords: [VoiceCallRecord] = []
     /// The fork's provenance and frozen working directory, independent of runtime recovery.
     var forkParentConversationID: UUID? = nil
     var forkPointMessageID: UUID? = nil
@@ -188,7 +289,7 @@ struct ConversationRecord: Identifiable, Codable, Equatable, Sendable {
     }
 
     var isDisposablePlaceholder: Bool {
-        !isNativeDelegationChild && messages.isEmpty
+        !isNativeDelegationChild && messages.isEmpty && voiceCallRecords.isEmpty
             && worktree == nil
             && (title.isEmpty || title == Self.defaultTitle)
             && pinnedAt == nil
@@ -200,7 +301,7 @@ struct ConversationRecord: Identifiable, Codable, Equatable, Sendable {
         case id, title, createdAt, updatedAt, projectID, workspace, worktree, providerID, modelID, modelSource, subModelSource, subagentEnabled
         case thinkingLevelOverride, messages, memoryEnabled, status, pinnedAt, archivedAt, isUnread, schemaVersion
         case nativeDelegationTaskID, nativeDelegationParentID, generatedTitleSourceMessageID
-        case retractedRecoveryRunID, compactionMarkers, forkParentConversationID, forkPointMessageID, forkWorkingDirectory
+        case retractedRecoveryRunID, compactionMarkers, voiceCallRecords, forkParentConversationID, forkPointMessageID, forkWorkingDirectory
     }
 
     init(from decoder: Decoder) throws {
@@ -232,6 +333,7 @@ struct ConversationRecord: Identifiable, Codable, Equatable, Sendable {
         generatedTitleSourceMessageID = try container.decodeIfPresent(UUID.self, forKey: .generatedTitleSourceMessageID)
         retractedRecoveryRunID = try container.decodeIfPresent(UUID.self, forKey: .retractedRecoveryRunID)
         compactionMarkers = try container.decodeIfPresent([CompactionMarker].self, forKey: .compactionMarkers) ?? []
+        voiceCallRecords = try container.decodeIfPresent([VoiceCallRecord].self, forKey: .voiceCallRecords) ?? []
         forkParentConversationID = try container.decodeIfPresent(UUID.self, forKey: .forkParentConversationID)
         forkPointMessageID = try container.decodeIfPresent(UUID.self, forKey: .forkPointMessageID)
         forkWorkingDirectory = try container.decodeIfPresent(WorkspaceConfiguration.self, forKey: .forkWorkingDirectory)

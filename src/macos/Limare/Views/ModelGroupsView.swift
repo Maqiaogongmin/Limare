@@ -81,7 +81,7 @@ struct ModelGroupsView: View {
                     Text("Model Use")
                         .font(AppTypography.interface.weight(state.selection == .modelUse ? .semibold : .regular))
                         .foregroundStyle(AppColors.textPrimary)
-                    Text("Chat, images, voice & extra help")
+                    Text("Chat, images & extra help")
                         .font(AppTypography.interfaceCaption2)
                         .foregroundStyle(AppColors.textSecondary)
                 }
@@ -183,7 +183,7 @@ private struct GroupSidebarRow: View {
 
                 Spacer()
 
-                ForEach(state.roleBadges(for: group, store: appState.modelGroups), id: \.self) { badge in
+                ForEach(state.roleBadges(for: group, store: appState.modelGroups, speechServices: appState.speechServices), id: \.self) { badge in
                     SettingsBadge(badge)
                 }
             }
@@ -239,52 +239,6 @@ private struct ModelUseView: View {
                         providers: appState.providers.providers
                     ) {
                         InlineStatus(kind: .warning, message: "\(note)")
-                    }
-                }
-
-                SettingsDivider()
-
-                // Voice Input Role
-                VStack(alignment: .leading, spacing: AppSpacing.xSmall) {
-                    SettingsRow("Voice Input") {
-                        groupPicker(
-                            selection: Binding(
-                                get: { appState.modelGroups.voiceInputGroupId },
-                                set: { appState.modelGroups.voiceInputGroupId = $0 }
-                            ),
-                            placeholder: "System Speech (Auto)"
-                        )
-                    }
-
-                    if let note = state.voiceInputStatus(
-                        for: appState.modelGroups.voiceInputGroupId,
-                        store: appState.modelGroups,
-                        providers: appState.providers.providers
-                    ) {
-                        InlineStatus(kind: .info, message: "\(note)")
-                    }
-                }
-
-                SettingsDivider()
-
-                // Voice Output Role
-                VStack(alignment: .leading, spacing: AppSpacing.xSmall) {
-                    SettingsRow("Voice Output") {
-                        groupPicker(
-                            selection: Binding(
-                                get: { appState.modelGroups.voiceOutputGroupId },
-                                set: { appState.modelGroups.voiceOutputGroupId = $0 }
-                            ),
-                            placeholder: "System Voice (Auto)"
-                        )
-                    }
-
-                    if let note = state.voiceOutputStatus(
-                        for: appState.modelGroups.voiceOutputGroupId,
-                        store: appState.modelGroups,
-                        providers: appState.providers.providers
-                    ) {
-                        InlineStatus(kind: .info, message: "\(note)")
                     }
                 }
             }
@@ -406,7 +360,7 @@ private struct ModelGroupDetailView: View {
                         .font(.caption)
                         .foregroundStyle(AppColors.textSecondary)
 
-                    ForEach(state.roleBadges(for: group, store: appState.modelGroups), id: \.self) { badge in
+                    ForEach(state.roleBadges(for: group, store: appState.modelGroups, speechServices: appState.speechServices), id: \.self) { badge in
                         SettingsBadge(badge)
                     }
                 }

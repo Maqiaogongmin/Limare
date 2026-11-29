@@ -38,6 +38,8 @@ final class PermissionStore {
 
     @ObservationIgnored
     private var approvalQueue: [QueuedApproval] = []
+    @ObservationIgnored
+    private var approvalObservers: [UUID: (PendingApproval) -> Void] = [:]
 
     @ObservationIgnored
     private var autoReviewer: PermissionReviewing?
@@ -63,6 +65,17 @@ final class PermissionStore {
 
     func setAutoReviewer(_ reviewer: PermissionReviewing?) {
         self.autoReviewer = reviewer
+    }
+
+    @discardableResult
+    func addApprovalObserver(_ observer: @escaping (PendingApproval) -> Void) -> UUID {
+        let id = UUID()
+        approvalObservers[id] = observer
+        return id
+    }
+
+    func removeApprovalObserver(_ id: UUID) {
+        approvalObservers.removeValue(forKey: id)
     }
 
     func hasRememberedGrant(for request: ToolPermissionRequest) -> Bool {
@@ -194,6 +207,9 @@ final class PermissionStore {
         }
         pendingApproval = first.approval
         onApprovalPresented?(first.approval)
+        for observer in approvalObservers.values {
+            observer(first.approval)
+        }
     }
 
     func resolvePendingApproval(id: UUID? = nil, approved: Bool, rememberMCPTool: Bool = false, rememberBrowserSite: Bool = false) {

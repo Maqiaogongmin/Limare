@@ -188,9 +188,22 @@ final class WindowSession: Identifiable {
             workSurface.open(kind: .changes, contentID: WorkSurfaceStore.changesID)
             syncChanges()
             changes.refresh(.opened)
-        } else {
+        } else if kind == .files {
             openFilesTree()
         }
+    }
+
+    /// Opens or focuses a Voice Transcript tab inside the Right Work Surface.
+    func openVoiceTranscript(_ record: VoiceCallRecord) {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "HH:mm"
+        let title = "\(String(localized: "Voice Transcript")) · \(formatter.string(from: record.startedAt))"
+        workSurface.open(
+            kind: .voiceTranscript,
+            contentID: record.id.uuidString,
+            title: title,
+            systemImage: "text.bubble"
+        )
     }
 
     /// Shows a Files tab with nothing previewed: one already open, else the navigator, else a new one.
@@ -292,7 +305,7 @@ final class WindowSession: Identifiable {
         switch tab.kind {
         case .files:
             return filesStore(for: tab)?.previewSource?.displayName ?? tab.kind.defaultTitle
-        case .changes:
+        case .changes, .voiceTranscript:
             return tab.title
         case .browser:
             let pageTitle = workSurface.additionalBrowsers[tab.contentID]?.title.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""

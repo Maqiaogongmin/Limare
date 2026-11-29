@@ -238,7 +238,16 @@ final class ConversationStore {
         fork.forkParentConversationID = id
         fork.forkPointMessageID = messageID
         fork.forkWorkingDirectory = .from(url: effectiveWorkingDirectory(for: id))
-        let artifactIDs = Self.forkArtifactIDs(in: history)
+        let keptMessageIDs = Set(history.map(\.id))
+        fork.voiceCallRecords = source.voiceCallRecords.filter { record in
+            record.afterMessageID.map { keptMessageIDs.contains($0) } ?? true
+        }
+        var artifactIDs = Self.forkArtifactIDs(in: history)
+        for call in fork.voiceCallRecords {
+            if let artifactID = call.artifactID {
+                artifactIDs.insert(artifactID)
+            }
+        }
         if !artifactIDs.isEmpty {
             guard let artifactStore else { throw ArtifactStoreError.storeUnavailable }
             try artifactStore.shareForFork(artifactIDs: artifactIDs, from: id, to: fork.id)
@@ -720,8 +729,11 @@ final class ConversationStore {
         if let fencedRecoveryRunID {
             candidate.retractedRecoveryRunID = fencedRecoveryRunID
         }
-        // A compaction shown after a removed message goes with it.
+        // A compaction or voice call record anchored to a removed message goes with it.
         candidate.compactionMarkers.removeAll { removedMessageIDs.contains($0.afterMessageID) }
+        candidate.voiceCallRecords.removeAll { record in
+            record.afterMessageID.map { removedMessageIDs.contains($0) } ?? false
+        }
         candidate.updatedAt = Date()
         try persistence.saveConversation(candidate)
         conversations[index] = candidate
@@ -738,6 +750,30 @@ final class ConversationStore {
         } catch {
             logs.error("ConversationStore", "Failed to record the compaction of conversation '\(id)': \(error.localizedDescription)")
         }
+    }
+
+    /// Records a completed or disconnected live voice call transcript so the message stream can show its card.
+    func recordVoiceCall(id: UUID, record: VoiceCallRecord) {
+        guard let index = conversations.firstIndex(where: { $0.id == id }) else { return }
+        var candidate = conversations[index]
+        candidate.voiceCallRecords.append(record)
+        candidate.updatedAt = Date()
+        do {
+            try persistence.saveConversation(candidate)
+            conversations[index] = candidate
+        } catch {
+            logs.error("ConversationStore", "Failed to record voice call for conversation '\(id)': \(error.localizedDescription)")
+        }
+    }
+
+    /// Resolves a voice call transcript record by ID across conversations.
+    func voiceCallRecord(id: UUID) -> (conversationID: UUID, record: VoiceCallRecord)? {
+        for conversation in conversations {
+            if let record = conversation.voiceCallRecords.first(where: { $0.id == id }) {
+                return (conversation.id, record)
+            }
+        }
+        return nil
     }
 
     /// Clears the retraction fence once the fenced run can no longer be offered for recovery.

@@ -189,7 +189,7 @@ final class RuntimeModelRegistry {
     }
 
     nonisolated static func isTextCallable(_ model: ProviderModel) -> Bool {
-        if OpenAIGPTLiveRouting.isGPTLiveModel(model.id) { return false }
+        if LiveVoiceRouting.isLiveVoiceModel(model.id) { return false }
         guard let modality = model.modality else { return true }
         return modality.contains(.textInput) && modality.contains(.textOutput)
     }

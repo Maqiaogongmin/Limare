@@ -40,10 +40,11 @@ public enum GPTLiveError: LocalizedError, Equatable, Sendable {
 
 public enum OpenAIGPTLiveRouting {
     public static func isGPTLiveModel(_ modelID: String) -> Bool {
-        let bare = modelID.split(separator: "/").last.map(String.init) ?? modelID
-        return bare.trimmingCharacters(in: .whitespacesAndNewlines)
-            .lowercased()
-            .hasPrefix("gpt-live")
+        let bare = LiveVoiceRouting.normalizedBareModelID(modelID)
+        guard !bare.contains("transcribe"), !bare.contains("whisper") else {
+            return false
+        }
+        return bare.hasPrefix("gpt-live")
     }
 
     public static func webSocketURL(for provider: ProviderConfiguration) throws -> URL {
@@ -174,6 +175,7 @@ public enum GPTLiveClientEvent: Equatable, Sendable {
     case inputAudioAppend(eventID: String = "evt_\(UUID().uuidString.prefix(8))", base64Audio: String)
     case inputAudioMuted(eventID: String = "evt_\(UUID().uuidString.prefix(8))")
     case inputAudioUnmuted(eventID: String = "evt_\(UUID().uuidString.prefix(8))")
+    case commentaryAppend(eventID: String = "evt_\(UUID().uuidString.prefix(8))", delegationID: String?, content: String)
     case sessionUpdate(eventID: String = "evt_\(UUID().uuidString.prefix(8))", instructions: String? = nil, voice: String? = nil)
     case rawJSON(Data)
 
@@ -210,14 +212,26 @@ public enum GPTLiveClientEvent: Equatable, Sendable {
             ]
         case .inputAudioMuted(let eventID):
             dict = [
-                "type": "session.input_audio.muted",
+                "type": "session.input_audio.mute",
                 "event_id": eventID,
             ]
         case .inputAudioUnmuted(let eventID):
             dict = [
-                "type": "session.input_audio.unmuted",
+                "type": "session.input_audio.unmute",
                 "event_id": eventID,
             ]
+        case .commentaryAppend(let eventID, let delegationID, let content):
+            var payload: [String: Any] = [
+                "type": "session.commentary.append",
+                "event_id": eventID,
+                "content": content,
+            ]
+            if let delegationID, !delegationID.isEmpty {
+                payload["delegation_id"] = delegationID
+            } else {
+                payload["delegation_id"] = NSNull()
+            }
+            dict = payload
         case .sessionUpdate(let eventID, let instructions, let voice):
             var sessionObj: [String: Any] = [:]
             if let instructions { sessionObj["instructions"] = instructions }
@@ -283,8 +297,11 @@ public enum GPTLiveServerEvent: Equatable, Sendable {
             let decoded = Data(base64Encoded: b64, options: [.ignoreUnknownCharacters]) ?? Data()
             return .outputAudioDelta(decoded)
 
-        case "delegation.requested", "session.delegation.requested":
-            let id = (root["delegation_id"] as? String) ?? (root["id"] as? String)
+        case "session.delegation.created", "delegation.requested", "session.delegation.requested":
+            let delegation = root["delegation"] as? [String: Any]
+            let id = (delegation?["id"] as? String)
+                ?? (root["delegation_id"] as? String)
+                ?? (root["id"] as? String)
             return .delegationRequested(id: id, rawJSON: jsonString)
 
         case "error":
@@ -299,40 +316,7 @@ public enum GPTLiveServerEvent: Equatable, Sendable {
     }
 }
 
-public protocol GPTLiveWebSocketTransport: Sendable {
-    func sendText(_ text: String) async throws
-    func receiveText() async throws -> String
-    func close()
-}
-
-private final class URLSessionGPTLiveWebSocketTransport: GPTLiveWebSocketTransport, @unchecked Sendable {
-    private let task: URLSessionWebSocketTask
-
-    init(session: URLSession, request: URLRequest) {
-        self.task = session.webSocketTask(with: request)
-        self.task.resume()
-    }
-
-    func sendText(_ text: String) async throws {
-        try await task.send(.string(text))
-    }
-
-    func receiveText() async throws -> String {
-        let message = try await task.receive()
-        switch message {
-        case .string(let text):
-            return text
-        case .data(let data):
-            return String(decoding: data, as: UTF8.self)
-        @unknown default:
-            throw GPTLiveError.connectionClosed("Unsupported WebSocket frame.")
-        }
-    }
-
-    func close() {
-        task.cancel(with: .normalClosure, reason: nil)
-    }
-}
+public typealias GPTLiveWebSocketTransport = LiveWebSocketTransport
 
 public final class OpenAIGPTLiveSession: @unchecked Sendable {
     public let sessionInfo: GPTLiveSessionInfo
@@ -404,7 +388,7 @@ public final class OpenAIGPTLiveClient: Sendable {
         sleeper: @escaping Sleeper = { try await Task.sleep(nanoseconds: $0) }
     ) {
         self.transportFactory = { request in
-            URLSessionGPTLiveWebSocketTransport(session: session, request: request)
+            URLSessionLiveWebSocketTransport(session: session, request: request)
         }
         self.sleeper = sleeper
     }
@@ -421,10 +405,17 @@ public final class OpenAIGPTLiveClient: Sendable {
         provider: ProviderConfiguration,
         apiKey: String?,
         config: GPTLiveSessionConfig,
-        timeoutSeconds: Int = defaultHandshakeTimeoutSeconds
+        timeoutSeconds: Int = defaultHandshakeTimeoutSeconds,
+        validateModelName: Bool = true
     ) async throws -> OpenAIGPTLiveSession {
-        guard OpenAIGPTLiveRouting.isGPTLiveModel(config.model) else {
-            throw GPTLiveError.invalidModel(config.model)
+        if validateModelName {
+            guard OpenAIGPTLiveRouting.isGPTLiveModel(config.model) else {
+                throw GPTLiveError.invalidModel(config.model)
+            }
+        } else {
+            guard !config.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw GPTLiveError.invalidModel(config.model)
+            }
         }
 
         let request = try OpenAIGPTLiveRouting.makeWebSocketRequest(provider: provider, apiKey: apiKey)
@@ -510,6 +501,128 @@ public final class OpenAIGPTLiveClient: Sendable {
                 group.cancelAll()
                 throw error
             }
+        }
+    }
+
+    func startUnifiedSession(
+        provider: ProviderConfiguration,
+        apiKey: String?,
+        config: LiveVoiceSessionConfig,
+        timeoutSeconds: Int = defaultHandshakeTimeoutSeconds,
+        validateModelName: Bool = true
+    ) async throws -> any LiveVoiceSession {
+        let gptConfig = GPTLiveSessionConfig(
+            model: config.model,
+            instructions: config.instructions,
+            voice: (config.voice?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? "marin",
+            delegation: .client
+        )
+        let session = try await startSession(
+            provider: provider,
+            apiKey: apiKey,
+            config: gptConfig,
+            timeoutSeconds: timeoutSeconds,
+            validateModelName: validateModelName
+        )
+        return OpenAIGPTLiveSessionAdapter(inner: session)
+    }
+}
+
+private final class OpenAIGPTLiveSessionAdapter: LiveVoiceSession, @unchecked Sendable {
+    let sessionInfo: LiveVoiceSessionInfo
+    let events: AsyncThrowingStream<LiveVoiceServerEvent, Error>
+
+    private let inner: OpenAIGPTLiveSession
+    private let bridgeTask: Task<Void, Never>
+
+    init(inner: OpenAIGPTLiveSession) {
+        self.inner = inner
+        self.sessionInfo = LiveVoiceSessionInfo(
+            id: inner.sessionInfo.id,
+            protocolKind: .openAIGPTLive,
+            audioSpec: LiveVoiceProtocol.openAIGPTLive.audioSpec,
+            expiresAt: inner.sessionInfo.expiresAt,
+            status: inner.sessionInfo.status
+        )
+
+        var continuationRef: AsyncThrowingStream<LiveVoiceServerEvent, Error>.Continuation?
+        let stream = AsyncThrowingStream<LiveVoiceServerEvent, Error> { continuation in
+            continuationRef = continuation
+        }
+        self.events = stream
+
+        let continuation = continuationRef!
+        self.bridgeTask = Task {
+            do {
+                for try await ev in inner.events {
+                    continuation.yield(Self.mapEvent(ev))
+                }
+                continuation.finish()
+            } catch is CancellationError {
+                continuation.finish()
+            } catch {
+                continuation.finish(throwing: error)
+            }
+        }
+    }
+
+    func send(_ command: LiveVoiceClientCommand) async throws {
+        switch command {
+        case .sendPCM16Audio(let data):
+            try await inner.sendPCM16Audio(data)
+        case .setMuted(let muted):
+            try await inner.setMuted(muted)
+        case .sendDelegationCommentary(let delegationID, let text):
+            try await inner.send(.commentaryAppend(delegationID: delegationID, content: text))
+        case .sendText(let text):
+            try await inner.send(.commentaryAppend(delegationID: nil, content: text))
+        case .truncateOutputAudio, .cancelActiveResponse, .sendToolResult:
+            break
+        }
+    }
+
+    func close() {
+        bridgeTask.cancel()
+        inner.close()
+    }
+
+    private static func mapEvent(_ event: GPTLiveServerEvent) -> LiveVoiceServerEvent {
+        switch event {
+        case .sessionStarted(let info):
+            return .sessionReady(
+                LiveVoiceSessionInfo(
+                    id: info.id,
+                    protocolKind: .openAIGPTLive,
+                    audioSpec: LiveVoiceProtocol.openAIGPTLive.audioSpec,
+                    expiresAt: info.expiresAt,
+                    status: info.status
+                )
+            )
+        case .inputTranscriptDelta(let delta):
+            return .inputTranscriptDelta(delta)
+        case .outputTranscriptDelta(let delta):
+            return .outputTranscriptDelta(delta)
+        case .outputAudioDelta(let data):
+            return .outputAudioDelta(itemID: nil, data: data)
+        case .delegationRequested(let id, let rawJSON):
+            var target: String?
+            var timestampMs: Int?
+            if let data = rawJSON.data(using: .utf8),
+               let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let delegation = root["delegation"] as? [String: Any] {
+                target = delegation["target"] as? String
+                timestampMs = (delegation["timestamp_ms"] as? Int) ?? (delegation["position_ms"] as? Int)
+            }
+            return .delegationSignaled(
+                id: id ?? "",
+                target: target,
+                timestampMs: timestampMs,
+                rawJSON: rawJSON
+            )
+        case .error(let code, let message):
+            return .error(code: code, message: message)
+        case .unknown(let type, let rawJSON):
+            return .unknown(type: type, rawJSON: rawJSON)
         }
     }
 }

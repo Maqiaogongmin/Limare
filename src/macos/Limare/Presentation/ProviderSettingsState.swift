@@ -220,6 +220,32 @@ final class ProviderSettingsState {
         return hasName && hasSecret && headerValidationError == nil && !activeOperation.isWorking
     }
 
+    func hasUnsavedChanges(in store: ProviderStore) -> Bool {
+        if isNew || normalizedAPIKey != nil {
+            return true
+        }
+        guard let saved = store.providers.first(where: { $0.id == draft.id }) else {
+            return true
+        }
+        var currentCleanHeaders: [String: String] = [:]
+        for row in headerRows {
+            let trimmed = row.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                currentCleanHeaders[trimmed] = row.value
+            }
+        }
+        return draft.name != saved.name
+            || draft.baseURL != saved.baseURL
+            || draft.modelsURL != saved.modelsURL
+            || draft.appendV1Suffix != saved.appendV1Suffix
+            || draft.protocolAdapter != saved.protocolAdapter
+            || draft.authenticationSelection != saved.authenticationSelection
+            || draft.requestStreamUsage != saved.requestStreamUsage
+            || draft.customUserAgent != saved.customUserAgent
+            || draft.selectedModelID != saved.selectedModelID
+            || currentCleanHeaders != saved.extraHeaders
+    }
+
     // MARK: - Lifecycle & Selection
 
     func selectInitialProvider(store: ProviderStore) {

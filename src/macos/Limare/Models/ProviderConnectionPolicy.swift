@@ -5,7 +5,7 @@ public enum ProviderIdentity: String, Codable, CaseIterable, Sendable {
 
     public var displayName: String {
         switch self {
-        case .custom: "Custom / Local"
+        case .custom: String(localized: "Custom / Local")
         case .openAI: "OpenAI"
         case .anthropic: "Anthropic"
         case .gemini: "Google Gemini"
@@ -13,7 +13,7 @@ public enum ProviderIdentity: String, Codable, CaseIterable, Sendable {
         case .openRouter: "OpenRouter"
         case .xAI: "xAI"
         case .kimiCode: "Kimi Code"
-        case .unsupported: "Unsupported"
+        case .unsupported: String(localized: "Unsupported")
         }
     }
 

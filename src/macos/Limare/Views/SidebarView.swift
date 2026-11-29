@@ -254,6 +254,7 @@ struct SettingsSidebarView: View {
                 row("Providers", systemImage: "server.rack", screen: .settingsProviders)
                 row("Model Groups", systemImage: "square.stack.3d.up", screen: .settingsModelGroups)
                 row("Usage", systemImage: "chart.bar", screen: .settingsUsage)
+                row("Voice", systemImage: "waveform", screen: .settingsVoice)
             }
 
             Section("Extensions") {

@@ -124,7 +124,8 @@ struct ChatView: View {
     /// The conversation's title, after its project's name in a quieter weight and colour.
     @ViewBuilder
     private var breadcrumb: some View {
-        if let conversation = window.conversation, !window.chat.messages.isEmpty {
+        if let conversation = window.conversation,
+           !(window.chat.messages.isEmpty && conversation.voiceCallRecords.isEmpty) {
             let prefix = appState.conversations.project(for: conversation).map {
                 Text(verbatim: "\($0.name) / ").font(.system(size: 13)).foregroundStyle(Color.secondary)
             } ?? Text(verbatim: "")
@@ -157,7 +158,7 @@ struct ChatView: View {
     /// `emptyStateCenterFraction` of the height; the first message settles the composer at
     /// the bottom under the transcript. The composer is the same view in both, so it moves.
     private var chatColumn: some View {
-        let isEmpty = window.chat.messages.isEmpty
+        let isEmpty = window.chat.messages.isEmpty && (window.conversation?.voiceCallRecords.isEmpty ?? true)
         return GeometryReader { proxy in
             let isCompact = proxy.size.width < AppLayout.emptyStateCompactWidth
             VStack(spacing: 0) {
@@ -250,6 +251,7 @@ struct ChatView: View {
             retractableMessageID: window.chat.retractableUserMessageID,
             onRetract: { pendingUndo = UndoRequest(messageID: $0) },
             compactionMarkers: window.conversation?.compactionMarkers ?? [],
+            voiceCallRecords: window.conversation?.voiceCallRecords ?? [],
             compaction: conversationID.flatMap { appState.conversationRuns.compactions[$0] },
             isRunActive: conversationID.map {
                 appState.conversationRuns.isRunning(conversationID: $0) || appState.conversationRuns.isPaused(conversationID: $0)

@@ -2933,6 +2933,14 @@ final class ConversationRunCoordinator {
         return []
     }
 
+    func conversationTitle(for conversationID: UUID) -> String? {
+        let title = conversationStore?.conversations
+            .first(where: { $0.id == conversationID })?
+            .title
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return (title?.isEmpty == false) ? title : nil
+    }
+
     private func updateConversationMessages(conversationID: UUID, messages: [ChatMessage], expectedRunID: UUID? = nil) {
         let effectiveRunID = expectedRunID ?? ConversationRunTaskContext.runID
         guard hasMutationAuthority(conversationID: conversationID, runID: effectiveRunID) else {
@@ -3955,6 +3963,23 @@ No tools, shell, browser, or file system access are available for this turn. Res
         }
         if let binding = subagentBinding, let task = subagentTask {
             dynamicSections.append(Self.subagentPrompt(role: binding.role, workspace: workspaceURL?.path ?? "the parent's workspace", allowance: task.allowance))
+        } else if let voiceRecords = conversationStore?.conversations.first(where: { $0.id == conversationID })?.voiceCallRecords {
+            let readable = Array(voiceRecords.filter { $0.artifactID != nil }.suffix(10))
+            if !readable.isEmpty {
+                let timeFormatter = DateFormatter()
+                timeFormatter.dateFormat = "HH:mm"
+                let entries = readable.compactMap { record -> String? in
+                    guard let artifactID = record.artifactID else { return nil }
+                    return "- \(timeFormatter.string(from: record.startedAt)) (\(record.durationSeconds)s, \(record.turns.count) turns, \(record.modelName)): limare://artifacts/\(artifactID.uuidString)"
+                }
+                if !entries.isEmpty {
+                    dynamicSections.append("""
+                    # VOICE CALL TRANSCRIPTS
+                    Voice calls occurred in this conversation. Their transcripts are intentionally excluded from chat context to avoid clutter. Call `file_read` on a URI below only when the user refers to or asks about what was discussed by voice:
+                    \(entries.joined(separator: "\n"))
+                    """)
+                }
+            }
         }
 
         let staticPrompt = staticSections.joined(separator: "\n\n")
@@ -4036,6 +4061,51 @@ No tools, shell, browser, or file system access are available for this turn. Res
             }
         }
         return tools
+    }
+
+    /// Compact runtime summary of Limare's live capabilities (built-in tools, connected MCP
+    /// servers, and enabled skills) projected into live voice sessions so delegation relies on
+    /// real availability rather than hardcoded scenarios.
+    @MainActor
+    func liveVoiceDelegationCapabilitiesSummary(conversationID: UUID?) -> String {
+        let workspaceURL = conversationID.map {
+            conversationStore?.effectiveWorkingDirectory(for: $0)
+        } ?? nil
+        let effectiveWorkspace = workspaceURL ?? workspace.url
+
+        var lines: [String] = []
+        var seenTools: Set<String> = []
+        let builtIns = activeTools(
+            for: effectiveWorkspace,
+            includeMCP: false,
+            conversationID: conversationID
+        )
+        .map(\.function.name)
+        .filter { seenTools.insert($0).inserted }
+        if !builtIns.isEmpty {
+            lines.append("Built-in tools: \(builtIns.joined(separator: ", "))")
+        }
+
+        if let mcp {
+            let connectedServers = mcp.servers
+                .filter { $0.enabled && mcp.status(for: $0.id).isConnected }
+                .map { server -> String in
+                    let toolCount = mcp.toolsByServer[server.id]?.count ?? 0
+                    return toolCount > 0 ? "\(server.id) (\(toolCount) tools)" : server.id
+                }
+            if !connectedServers.isEmpty {
+                lines.append("Connected MCP servers: \(connectedServers.joined(separator: ", "))")
+            }
+        }
+
+        if let skills {
+            let enabledNames = skills.selectedSkills(maximumCount: 20).map(\.name)
+            if !enabledNames.isEmpty {
+                lines.append("Enabled skills: \(enabledNames.joined(separator: ", "))")
+            }
+        }
+
+        return lines.joined(separator: "\n")
     }
 
     struct DelegationToolExposure: Equatable {

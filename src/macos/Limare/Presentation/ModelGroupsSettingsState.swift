@@ -140,7 +140,7 @@ final class ModelGroupsSettingsState {
         return "\(countStr) · \(stratStr)"
     }
 
-    func roleBadges(for group: ModelGroup, store: ModelGroupStore) -> [String] {
+    func roleBadges(for group: ModelGroup, store: ModelGroupStore, speechServices: SpeechServiceProfileStore? = nil) -> [String] {
         var badges: [String] = []
         if store.defaultPrimaryGroupId == group.id {
             badges.append(String(localized: "Chat"))
@@ -151,10 +151,10 @@ final class ModelGroupsSettingsState {
         if store.visionGroupId == group.id {
             badges.append(String(localized: "Images"))
         }
-        if store.voiceInputGroupId == group.id {
+        if store.voiceInputGroupId == group.id && speechServices?.activeASRProfile == nil {
             badges.append(String(localized: "Voice In"))
         }
-        if store.voiceOutputGroupId == group.id {
+        if store.voiceOutputGroupId == group.id && speechServices?.activeTTSProfile == nil {
             badges.append(String(localized: "Voice Out"))
         }
         return badges

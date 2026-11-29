@@ -69,6 +69,8 @@ final class AppState {
     let scheduled: ScheduledScheduler
     let voiceInput: VoiceInputStore
     let voiceOutput: VoiceOutputStore
+    let speechServices: SpeechServiceProfileStore
+    let liveVoice: LiveVoiceSessionStore
     let runtimeModelRegistry: RuntimeModelRegistry
     let typography: TypographyPreferences
     let remoteAccess: RemoteAccessCoordinator
@@ -448,9 +450,13 @@ final class AppState {
         // Only the Limare app ticks; test runners drive `tick(now:)` themselves.
         scheduled.start(startTimer: LimareStorage.isLimareApp)
 
+        let speechServices = SpeechServiceProfileStore(storageRootURL: storageRootURL, logs: logs)
+        self.speechServices = speechServices
+
         let voiceInputResolver = VoiceInputResolver(
             modelGroups: modelGroups,
             providers: providers,
+            speechServices: speechServices,
             logs: logs
         )
         let voiceInput = VoiceInputStore(
@@ -463,6 +469,7 @@ final class AppState {
         let voiceOutputResolver = VoiceOutputResolver(
             modelGroups: modelGroups,
             providers: providers,
+            speechServices: speechServices,
             logs: logs
         )
         let voiceOutput = VoiceOutputStore(
@@ -470,6 +477,23 @@ final class AppState {
             logs: logs
         )
         self.voiceOutput = voiceOutput
+        let liveVoice = LiveVoiceSessionStore(
+            providers: providers,
+            speechServices: speechServices,
+            conversations: conversations,
+            artifacts: artifacts,
+            interaction: chat.interaction,
+            runs: chat.runCoordinator,
+            permissions: permissions,
+            voiceInput: voiceInput,
+            logs: logs
+        )
+        self.liveVoice = liveVoice
+        if LimareStorage.isLimareApp {
+            Task {
+                await SpeechCatalogSuggestionsUpdater.shared.refreshIfNeeded()
+            }
+        }
         let remoteHub = RemoteSessionHub(
             conversations: conversations,
             runs: chat.runCoordinator,

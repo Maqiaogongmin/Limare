@@ -10,6 +10,8 @@ struct MessageListView: View {
     var onRetract: @MainActor (UUID) -> Void = { _ in }
     /// Finished Compact commands, each shown as a line after the message that was last when it ran.
     var compactionMarkers: [CompactionMarker] = []
+    /// Completed or interrupted voice calls, shown as compact cards after their anchor message.
+    var voiceCallRecords: [VoiceCallRecord] = []
     /// The Compact command in progress or just failed, shown as a line at the end.
     var compaction: ManualCompaction? = nil
     /// The conversation's run is working or paused: its last turn folds the steps before the
@@ -33,6 +35,7 @@ struct MessageListView: View {
         let entries = TranscriptTurnGrouping.project(messages, isRunActive: isRunActive, frozenFold: frozenFold)
         let navigatorEntries = UserMessageNavigatorModel.entries(from: messages)
         let markersByEntry = CompactionMarkerPlacement.markersByEntry(compactionMarkers, entries: entries)
+        let voicePlacement = VoiceCallRecordPlacement.place(voiceCallRecords, entries: entries)
         let trailingCompaction = compaction.flatMap { $0.isFinished ? nil : $0 }
         let currentRunIDs = isRunActive ? Set(TranscriptTurnGrouping.currentTurn(in: messages).map(\.id)) : []
         return ScrollViewReader { proxy in
@@ -42,6 +45,11 @@ struct MessageListView: View {
                 // screen). Rows are equatable and their renderings cached, so streaming updates
                 // cost the same; opening the longest conversations costs ~0.3 s more.
                 VStack(spacing: AppSpacing.large) {
+                    ForEach(voicePlacement.leading) { record in
+                        VoiceCallTranscriptCard(record: record)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .id(record.id)
+                    }
                     ForEach(entries) { entry in
                         TranscriptEntryView(
                             entry: entry,
@@ -65,6 +73,17 @@ struct MessageListView: View {
                         ForEach(markersByEntry[entry.id] ?? [], id: \.date) { marker in
                             CompactionStatusLine(state: .finished(tokensBefore: marker.tokensBefore, tokensAfter: marker.tokensAfter))
                         }
+
+                        ForEach(voicePlacement.byEntry[entry.id] ?? []) { record in
+                            VoiceCallTranscriptCard(record: record)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .id(record.id)
+                        }
+                    }
+                    ForEach(voicePlacement.trailing) { record in
+                        VoiceCallTranscriptCard(record: record)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .id(record.id)
                     }
                     if let errorMessage {
                         ConversationErrorLine(message: errorMessage, onDismiss: onDismissError)
@@ -220,7 +239,7 @@ struct MessageListView: View {
     /// added or a turn folds into one row ends on an offset computed for the old layout. The
     /// target is the last entry: the last message may sit inside a fold without an id of its own.
     private func scrollToBottom(proxy: ScrollViewProxy, entryID: UUID?) {
-        guard let targetID = errorMessage == nil ? entryID : Self.errorLineID else { return }
+        guard let targetID = errorMessage == nil ? (entryID ?? voiceCallRecords.last?.id) : Self.errorLineID else { return }
         proxy.scrollTo(targetID, anchor: .bottom)
         DispatchQueue.main.async {
             proxy.scrollTo(targetID, anchor: .bottom)
@@ -228,12 +247,12 @@ struct MessageListView: View {
     }
 
     private var scrollChangeToken: String {
-        guard let last = messages.last else { return "empty" }
+        guard let last = messages.last else { return "empty:\(voiceCallRecords.count)" }
         let toolState = last.toolCalls.map {
             "\($0.id.uuidString):\($0.state.rawValue):\($0.output.utf8.count)"
         }.joined(separator: "|")
         let reasoningCount = last.reasoningContent?.utf8.count ?? 0
-        return "\(messages.count):\(last.id.uuidString):\(last.state.rawValue):\(last.content.utf8.count):\(reasoningCount):\(toolState)"
+        return "\(messages.count):\(voiceCallRecords.count):\(last.id.uuidString):\(last.state.rawValue):\(last.content.utf8.count):\(reasoningCount):\(toolState)"
     }
 }
 
@@ -253,6 +272,117 @@ enum CompactionMarkerPlacement {
             result[entryID, default: []].append(marker)
         }
         return result
+    }
+}
+
+enum VoiceCallRecordPlacement {
+    struct Placement {
+        let leading: [VoiceCallRecord]
+        let byEntry: [UUID: [VoiceCallRecord]]
+        let trailing: [VoiceCallRecord]
+    }
+
+    static func place(_ records: [VoiceCallRecord], entries: [TranscriptTurnGrouping.Entry]) -> Placement {
+        guard !records.isEmpty else {
+            return Placement(leading: [], byEntry: [:], trailing: [])
+        }
+        var entryForMessage: [UUID: UUID] = [:]
+        for entry in entries {
+            entryForMessage[entry.message.id] = entry.id
+            for row in entry.history ?? [] { entryForMessage[row.id] = entry.id }
+        }
+        var leading: [VoiceCallRecord] = []
+        var byEntry: [UUID: [VoiceCallRecord]] = [:]
+        var trailing: [VoiceCallRecord] = []
+        for record in records {
+            guard let afterID = record.afterMessageID else {
+                leading.append(record)
+                continue
+            }
+            if let entryID = entryForMessage[afterID] {
+                byEntry[entryID, default: []].append(record)
+            } else {
+                trailing.append(record)
+            }
+        }
+        return Placement(leading: leading, byEntry: byEntry, trailing: trailing)
+    }
+}
+
+private struct VoiceCallTranscriptCard: View {
+    @Environment(WindowSession.self) private var window
+    @State private var isHovered = false
+    let record: VoiceCallRecord
+
+    var body: some View {
+        Button {
+            window.openVoiceTranscript(record)
+        } label: {
+            let shape = RoundedRectangle(cornerRadius: AppRadius.fileCard, style: .continuous)
+            VStack(alignment: .leading, spacing: AppSpacing.small) {
+                HStack(spacing: AppSpacing.small + 2) {
+                    Image(systemName: "text.bubble")
+                        .font(.system(size: 14, weight: .regular))
+                        .foregroundStyle(Color.primary.opacity(0.70))
+                        .frame(width: 32, height: 32)
+                        .background(
+                            RoundedRectangle(cornerRadius: AppRadius.fileIconTile, style: .continuous)
+                                .fill(Color.primary.opacity(0.045))
+                        )
+
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Voice Transcript")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(AppColors.textPrimary)
+                            .lineLimit(1)
+
+                        Text("\(formattedStartTime) · \(record.formattedDuration) · \(record.turns.count) turns")
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(AppColors.textMuted)
+                            .lineLimit(1)
+                    }
+
+                    Spacer(minLength: AppSpacing.small)
+
+                    Text("Open")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(AppColors.quietLinkText)
+                        .padding(.horizontal, AppSpacing.small)
+                        .padding(.vertical, 4)
+                        .background(
+                            RoundedRectangle(cornerRadius: AppRadius.control, style: .continuous)
+                                .fill(isHovered ? AppColors.quietLinkHover : AppColors.quietLinkFill)
+                        )
+                }
+
+                if let preview = record.previewText, !preview.isEmpty {
+                    Text(preview)
+                        .font(.caption)
+                        .foregroundStyle(AppColors.textSecondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+            }
+            .padding(.horizontal, AppSpacing.medium)
+            .padding(.vertical, AppSpacing.small + 2)
+            .frame(minWidth: 260, maxWidth: 380, alignment: .leading)
+            .background(shape.fill(AppColors.fileCard))
+            .overlay(shape.fill(isHovered ? AppColors.pillHover : .clear))
+            .overlay(shape.stroke(AppColors.cardStroke, lineWidth: 1))
+            .contentShape(shape)
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering in
+            withAnimation(AppMotion.resolved(AppMotion.quick)) {
+                isHovered = hovering
+            }
+        }
+    }
+
+    private var formattedStartTime: String {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "HH:mm"
+        return formatter.string(from: record.startedAt)
     }
 }
 
@@ -320,14 +450,14 @@ private struct TranscriptEntryView: View, Equatable {
         // plan call in the execution fold too, instead of leaving it beside the answer.
         let finalPlanCalls = TranscriptTurnGrouping.finishedPlanCalls(in: message, isCurrentRun: isCurrentRun)
         let hiddenIDs = Set(finalPlanCalls.map(\.id))
-        return VStack(alignment: .leading, spacing: AppSpacing.large) {
+        return VStack(alignment: .leading, spacing: AppSpacing.small) {
             if entry.history != nil || !finalPlanCalls.isEmpty {
                 let history = entry.history ?? []
                 DisclosureGroup {
-                    if entry.row.hidesReasoning, let reasoning = message.reasoningContent, !reasoning.isEmpty {
-                        ReasoningDisclosureView(reasoning: reasoning, state: message.state, hasVisibleOutput: ReasoningDisclosureView.hasVisibleOutput(content: message.content, toolCalls: message.toolCalls))
-                    }
                     VStack(alignment: .leading, spacing: AppSpacing.xxSmall) {
+                        if entry.row.hidesReasoning, let reasoning = message.reasoningContent, !reasoning.isEmpty {
+                            ReasoningDisclosureView(reasoning: reasoning, state: message.state, hasVisibleOutput: ReasoningDisclosureView.hasVisibleOutput(content: message.content, toolCalls: message.toolCalls))
+                        }
                         ForEach(history) { item in
                             MessageRow(row: item, allowsFork: false)
                                 .equatable()
@@ -335,6 +465,13 @@ private struct TranscriptEntryView: View, Equatable {
                         ForEach(finalPlanCalls) { toolCall in
                             ToolCallCard(toolCall: toolCall)
                         }
+                    }
+                    .padding(.leading, AppSpacing.small)
+                    .overlay(alignment: .leading) {
+                        Rectangle()
+                            .fill(AppColors.hairline)
+                            .frame(width: 1)
+                            .padding(.vertical, 2)
                     }
                     .environment(\.isInExecutionFold, true)
                 } label: {

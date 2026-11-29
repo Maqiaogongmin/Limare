@@ -216,8 +216,11 @@ enum ProviderOfficialCatalog {
 
     private static let geminiMediaSourceURL = "https://ai.google.dev/gemini-api/docs/models"
     private static let geminiMediaCatalogVersion = "2026-11-24"
+    private static let geminiLiveSourceURL = "https://aistudio.google.com/docs/live-api"
     private static let openAILiveSourceURL = "https://developers.openai.com/api/docs/guides/live"
     private static let openAILiveCatalogVersion = "2026-11-24"
+    private static let openAIRealtimeSourceURL = "https://developers.openai.com/api/docs/guides/realtime"
+    private static let liveVoiceCatalogVersion = "2026-11-25"
 
     private static func supplementalOfficialCard(
         modelID: String,
@@ -359,6 +362,28 @@ enum ProviderOfficialCatalog {
                     sourceURL: geminiMediaSourceURL,
                     catalogVersion: geminiMediaCatalogVersion
                 )
+            case "gemini-3.8-live":
+                return OfficialCardSpec(
+                    displayName: "Gemini 3.8 Live",
+                    modalities: [.textInput, .audioInput, .videoInput, .textOutput, .audioOutput],
+                    contextWindow: 131_072,
+                    maxOutputTokens: 65_536,
+                    supportsReasoning: false,
+                    effortValues: [],
+                    sourceURL: geminiLiveSourceURL,
+                    catalogVersion: liveVoiceCatalogVersion
+                )
+            case "gemini-3.8-live-extended-thinking":
+                return OfficialCardSpec(
+                    displayName: "Gemini 3.8 Live Extended Thinking",
+                    modalities: [.textInput, .audioInput, .videoInput, .textOutput, .audioOutput],
+                    contextWindow: 131_072,
+                    maxOutputTokens: 65_536,
+                    supportsReasoning: true,
+                    effortValues: [],
+                    sourceURL: geminiLiveSourceURL,
+                    catalogVersion: liveVoiceCatalogVersion
+                )
             default:
                 return nil
             }
@@ -385,6 +410,50 @@ enum ProviderOfficialCatalog {
                     effortValues: [],
                     sourceURL: openAILiveSourceURL,
                     catalogVersion: openAILiveCatalogVersion
+                )
+            case "gpt-realtime":
+                return OfficialCardSpec(
+                    displayName: "GPT Realtime",
+                    modalities: [.textInput, .audioInput, .textOutput, .audioOutput],
+                    contextWindow: nil,
+                    maxOutputTokens: nil,
+                    supportsReasoning: false,
+                    effortValues: [],
+                    sourceURL: openAIRealtimeSourceURL,
+                    catalogVersion: liveVoiceCatalogVersion
+                )
+            case "gpt-realtime-mini":
+                return OfficialCardSpec(
+                    displayName: "GPT Realtime Mini",
+                    modalities: [.textInput, .audioInput, .textOutput, .audioOutput],
+                    contextWindow: nil,
+                    maxOutputTokens: nil,
+                    supportsReasoning: false,
+                    effortValues: [],
+                    sourceURL: openAIRealtimeSourceURL,
+                    catalogVersion: liveVoiceCatalogVersion
+                )
+            case "gpt-realtime-2.1":
+                return OfficialCardSpec(
+                    displayName: "GPT Realtime 2.1",
+                    modalities: [.textInput, .audioInput, .textOutput, .audioOutput],
+                    contextWindow: 128_000,
+                    maxOutputTokens: 32_000,
+                    supportsReasoning: false,
+                    effortValues: [],
+                    sourceURL: openAIRealtimeSourceURL,
+                    catalogVersion: liveVoiceCatalogVersion
+                )
+            case "gpt-realtime-2.1-mini":
+                return OfficialCardSpec(
+                    displayName: "GPT Realtime 2.1 Mini",
+                    modalities: [.textInput, .audioInput, .textOutput, .audioOutput],
+                    contextWindow: 128_000,
+                    maxOutputTokens: 32_000,
+                    supportsReasoning: false,
+                    effortValues: [],
+                    sourceURL: openAIRealtimeSourceURL,
+                    catalogVersion: liveVoiceCatalogVersion
                 )
             default:
                 return nil

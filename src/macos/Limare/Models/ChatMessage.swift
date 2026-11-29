@@ -815,9 +815,9 @@ enum HarnessToolDefinitions {
 
     static let fileReadDefinition = definition(
         name: "file_read",
-        description: "Read bounded UTF-8 text from a local file or limare:// attachment. A local image file (PNG, JPEG, HEIC…) is returned as the image itself; other binary attachments return metadata only. Without limit, returns up to 24 KiB with a continuation offset; pass offset and limit to read targeted ranges (up to 64 KiB) or continue reading. Do not re-read a file you just wrote or edited to verify — file_write and file_edit fail with an error if the change did not apply.",
+        description: "Read bounded UTF-8 text from a local file, limare:// attachment, or conversation artifact URI (limare://artifacts/<UUID>). A local image file (PNG, JPEG, HEIC…) is returned as the image itself; other binary attachments return metadata only. Without limit, returns up to 24 KiB with a continuation offset; pass offset and limit to read targeted ranges (up to 64 KiB) or continue reading. Do not re-read a file you just wrote or edited to verify — file_write and file_edit fail with an error if the change did not apply.",
         properties: [
-            "path": .init(type: "string", description: "Absolute path, relative path, or limare://attachments/<filename>."),
+            "path": .init(type: "string", description: "Absolute path, relative path, limare://attachments/<filename>, or limare://artifacts/<UUID>."),
             "offset": .init(type: "number", description: "Optional. 1-based line to start reading at."),
             "limit": .init(type: "number", description: "Optional. Maximum number of lines to read."),
         ],

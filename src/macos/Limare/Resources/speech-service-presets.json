@@ -1,0 +1,707 @@
+[
+  {
+    "preset_id": "google-gemini",
+    "display_name": "Google Gemini",
+    "summary": "Gemini Live (WebSocket) + Gemini TTS (/v1beta/interactions)",
+    "base_url": "https://generativelanguage.googleapis.com",
+    "auth_scheme": {
+      "type": "header",
+      "name": "x-goog-api-key"
+    },
+    "live": {
+      "protocol_kind": "geminiLive",
+      "default_model": "gemini-3.8-live",
+      "default_voice": "Aoede",
+      "model_list": {
+        "method": "GET",
+        "path_template": "/v1beta/models?pageSize=200",
+        "items_paths": [
+          "models"
+        ],
+        "id_field": "name",
+        "id_strip_prefix": "models/",
+        "name_field": "displayName",
+        "description_field": "description",
+        "filter": {
+          "field": "supportedGenerationMethods",
+          "contains": "bidiGenerateContent"
+        }
+      }
+    },
+    "tts": {
+      "path_template": "/v1beta/interactions",
+      "extra_headers": {
+        "Accept": "application/json"
+      },
+      "request_format": {
+        "type": "json_template",
+        "body_template": "{\"model\":\"{{model}}\",\"input\":\"{{text}}\",\"response_format\":{\"type\":\"audio\"},\"generation_config\":{\"speech_config\":[{\"voice\":\"{{voice}}\"}]},\"store\":false,\"background\":false}"
+      },
+      "response_format": {
+        "type": "json_base64_audio",
+        "path": "steps[type=model_output].content[type=audio].data"
+      },
+      "error_check": {
+        "code_path": "status",
+        "success_values": [
+          "completed"
+        ],
+        "message_path": "error.message",
+        "require_present": true
+      },
+      "max_chunk_characters": 2000,
+      "default_model": "gemini-3.8-flash-tts",
+      "default_voice": "Kore"
+    }
+  },
+  {
+    "preset_id": "openai",
+    "display_name": "OpenAI",
+    "summary": "Realtime / GPT-Live + Transcribe ASR + Speech TTS",
+    "base_url": "https://api.openai.com",
+    "auth_scheme": {
+      "type": "bearer"
+    },
+    "live": {
+      "protocol_kind": "openAIRealtime",
+      "default_model": "gpt-realtime",
+      "default_voice": "marin",
+      "model_list": {
+        "method": "GET",
+        "path_template": "/v1/models",
+        "items_paths": [
+          "data"
+        ],
+        "id_field": "id",
+        "name_field": "id",
+        "filter": {
+          "field": "id",
+          "regex": "(realtime|live)"
+        }
+      }
+    },
+    "asr": {
+      "path_template": "/v1/audio/transcriptions",
+      "extra_headers": {},
+      "request_format": {
+        "type": "multipart_form_data",
+        "file_field": "file",
+        "audio_content_type": "audio/wav",
+        "filename": "voice.wav",
+        "model_field": "model",
+        "language_field": "language",
+        "language_format": "iso639_1",
+        "extra_fields": {
+          "response_format": "json"
+        }
+      },
+      "response_format": {
+        "type": "json_path",
+        "path": "text"
+      },
+      "default_model": "gpt-4o-mini-transcribe",
+      "model_list": {
+        "method": "GET",
+        "path_template": "/v1/models",
+        "items_paths": [
+          "data"
+        ],
+        "id_field": "id",
+        "name_field": "id",
+        "filter": {
+          "field": "id",
+          "regex": "(transcribe|whisper)"
+        }
+      }
+    },
+    "tts": {
+      "path_template": "/v1/audio/speech",
+      "extra_headers": {
+        "Accept": "audio/mpeg"
+      },
+      "request_format": {
+        "type": "json_template",
+        "body_template": "{\"model\":\"{{model}}\",\"input\":\"{{text}}\",\"voice\":\"{{voice}}\",\"response_format\":\"mp3\"}"
+      },
+      "response_format": {
+        "type": "raw_audio_bytes"
+      },
+      "max_chunk_characters": 3500,
+      "default_model": "gpt-4o-mini-tts",
+      "default_voice": "coral",
+      "model_list": {
+        "method": "GET",
+        "path_template": "/v1/models",
+        "items_paths": [
+          "data"
+        ],
+        "id_field": "id",
+        "name_field": "id",
+        "filter": {
+          "field": "id",
+          "regex": "(tts|audio)"
+        }
+      }
+    }
+  },
+  {
+    "preset_id": "xai",
+    "display_name": "xAI Grok",
+    "summary": "Grok Voice Agent (Live) + /v1/tts + Voice Discovery",
+    "base_url": "https://api.x.ai",
+    "auth_scheme": {
+      "type": "bearer"
+    },
+    "live": {
+      "protocol_kind": "xAIRealtime",
+      "default_model": "grok-voice-latest",
+      "default_voice": "ara",
+      "voice_list": {
+        "method": "GET",
+        "path_template": "/v1/tts/voices",
+        "items_paths": [
+          "voices",
+          "data"
+        ],
+        "id_field": "voice_id",
+        "name_field": "name",
+        "languages_field": "language",
+        "description_field": "description"
+      }
+    },
+    "tts": {
+      "path_template": "/v1/tts",
+      "extra_headers": {
+        "Accept": "audio/mpeg"
+      },
+      "request_format": {
+        "type": "json_template",
+        "body_template": "{\"text\":\"{{text}}\",\"voice_id\":\"{{voice}}\",\"language\":\"{{language_bcp47}}\",\"output_format\":{\"codec\":\"mp3\"}}"
+      },
+      "response_format": {
+        "type": "raw_audio_bytes"
+      },
+      "max_chunk_characters": 2500,
+      "default_model": "grok-voice-latest",
+      "default_voice": "ara",
+      "voice_list": {
+        "method": "GET",
+        "path_template": "/v1/tts/voices",
+        "items_paths": [
+          "voices",
+          "data"
+        ],
+        "id_field": "voice_id",
+        "name_field": "name",
+        "languages_field": "language",
+        "description_field": "description"
+      }
+    }
+  },
+  {
+    "preset_id": "dashscope",
+    "display_name": "Alibaba DashScope (百炼)",
+    "summary": "Qwen-Omni Realtime + Qwen3-ASR + Qwen3-TTS",
+    "base_url": "https://dashscope.aliyuncs.com",
+    "auth_scheme": {
+      "type": "bearer"
+    },
+    "live": {
+      "protocol_kind": "qwenOmniRealtime",
+      "default_model": "qwen-omni-turbo-realtime",
+      "default_voice": "Cherry"
+    },
+    "asr": {
+      "path_template": "/compatible-mode/v1/chat/completions",
+      "extra_headers": {},
+      "request_format": {
+        "type": "json_template",
+        "body_template": "{\"model\":\"{{model}}\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"input_audio\",\"input_audio\":{\"data\":\"{{audio_data_uri}}\"}}]}],\"asr_options\":{\"language\":\"{{language_iso639_1}}\",\"enable_itn\":true}}"
+      },
+      "response_format": {
+        "type": "json_path",
+        "path": "choices.0.message.content"
+      },
+      "default_model": "qwen3-asr-flash"
+    },
+    "tts": {
+      "path_template": "/api/v1/services/aigc/multimodal-generation/generation",
+      "extra_headers": {
+        "Accept": "application/json"
+      },
+      "request_format": {
+        "type": "json_template",
+        "body_template": "{\"model\":\"{{model}}\",\"input\":{\"text\":\"{{text}}\",\"voice\":\"{{voice}}\",\"language_type\":\"Auto\"}}"
+      },
+      "response_format": {
+        "type": "json_audio_url",
+        "path": "output.audio.url",
+        "requires_auth": false
+      },
+      "max_chunk_characters": 600,
+      "default_model": "qwen3-tts-flash",
+      "default_voice": "Cherry",
+      "error_check": {
+        "code_path": "code",
+        "success_values": [],
+        "message_path": "message"
+      }
+    }
+  },
+  {
+    "preset_id": "fish-audio",
+    "display_name": "Fish Audio",
+    "summary": "Fish Speech TTS + ASR + Community Voice Search",
+    "base_url": "https://api.fish.audio",
+    "auth_scheme": {
+      "type": "bearer"
+    },
+    "asr": {
+      "path_template": "/v1/asr",
+      "extra_headers": {},
+      "request_format": {
+        "type": "multipart_form_data",
+        "file_field": "audio",
+        "audio_content_type": "audio/wav",
+        "filename": "voice.wav",
+        "model_field": null,
+        "language_field": "language",
+        "language_format": "iso639_1",
+        "extra_fields": {}
+      },
+      "response_format": {
+        "type": "json_path",
+        "path": "text"
+      },
+      "default_model": ""
+    },
+    "tts": {
+      "path_template": "/v1/tts",
+      "extra_headers": {
+        "model": "{{model}}",
+        "Accept": "audio/mpeg"
+      },
+      "request_format": {
+        "type": "json_template",
+        "body_template": "{\"text\":\"{{text}}\",\"reference_id\":\"{{voice}}\",\"format\":\"mp3\"}"
+      },
+      "response_format": {
+        "type": "raw_audio_bytes"
+      },
+      "max_chunk_characters": 2500,
+      "default_model": "s2.1-pro",
+      "default_voice": "",
+      "voice_list": {
+        "method": "GET",
+        "path_template": "/model?page_size=30&page_number={{page}}&sort_by=score&title={{query}}&self_only={{scope}}",
+        "items_paths": [
+          "items"
+        ],
+        "id_field": "_id",
+        "name_field": "title",
+        "languages_field": "languages",
+        "description_field": "description",
+        "preview_url_field": "samples.0.audio",
+        "preview_requires_auth": false,
+        "filter": {
+          "field": "type",
+          "equals": "tts"
+        },
+        "pagination": {
+          "type": "page_number"
+        },
+        "scopes": [
+          {
+            "id": "",
+            "label": "Popular"
+          },
+          {
+            "id": "true",
+            "label": "My Voices"
+          }
+        ]
+      },
+      "catalog_url": "https://fish.audio/discovery"
+    }
+  },
+  {
+    "preset_id": "elevenlabs",
+    "display_name": "ElevenLabs",
+    "summary": "TTS + Scribe ASR + Model & Voice Discovery",
+    "base_url": "https://api.elevenlabs.io",
+    "auth_scheme": {
+      "type": "header",
+      "name": "xi-api-key"
+    },
+    "asr": {
+      "path_template": "/v1/speech-to-text",
+      "extra_headers": {},
+      "request_format": {
+        "type": "multipart_form_data",
+        "file_field": "file",
+        "audio_content_type": "audio/wav",
+        "filename": "voice.wav",
+        "model_field": "model_id",
+        "language_field": "language_code",
+        "language_format": "iso639_1",
+        "extra_fields": {}
+      },
+      "response_format": {
+        "type": "json_path",
+        "path": "text"
+      },
+      "default_model": "scribe_v2"
+    },
+    "tts": {
+      "path_template": "/v1/text-to-speech/{{voice}}",
+      "extra_headers": {
+        "Accept": "audio/mpeg"
+      },
+      "request_format": {
+        "type": "json_template",
+        "body_template": "{\"text\":\"{{text}}\",\"model_id\":\"{{model}}\",\"voice_settings\":{\"stability\":0.5,\"similarity_boost\":0.75}}"
+      },
+      "response_format": {
+        "type": "raw_audio_bytes"
+      },
+      "max_chunk_characters": 2500,
+      "default_model": "eleven_flash_v2_5",
+      "default_voice": "JBFqnCBsd6RMkjVDRZzb",
+      "model_list": {
+        "method": "GET",
+        "path_template": "/v1/models",
+        "items_paths": [],
+        "id_field": "model_id",
+        "name_field": "name",
+        "description_field": "description",
+        "filter": {
+          "field": "can_do_text_to_speech",
+          "equals": "true"
+        }
+      },
+      "voice_list": {
+        "method": "GET",
+        "path_template": "/v1/voices",
+        "items_paths": [
+          "voices"
+        ],
+        "id_field": "voice_id",
+        "name_field": "name",
+        "category_field": "category",
+        "languages_field": "labels.language",
+        "description_field": "description",
+        "preview_url_field": "preview_url",
+        "preview_requires_auth": false
+      }
+    }
+  },
+  {
+    "preset_id": "deepgram",
+    "display_name": "Deepgram",
+    "summary": "Nova ASR + Aura TTS + Dynamic Models",
+    "base_url": "https://api.deepgram.com",
+    "auth_scheme": {
+      "type": "token"
+    },
+    "asr": {
+      "path_template": "/v1/listen?model={{model}}&smart_format=true&language={{language_bcp47}}",
+      "extra_headers": {},
+      "request_format": {
+        "type": "raw_binary_audio",
+        "content_type": "audio/wav"
+      },
+      "response_format": {
+        "type": "json_path",
+        "path": "results.channels.0.alternatives.0.transcript"
+      },
+      "default_model": "nova-3",
+      "model_list": {
+        "method": "GET",
+        "path_template": "/v1/models",
+        "items_paths": [
+          "stt"
+        ],
+        "id_field": "canonical_name",
+        "name_field": "name",
+        "languages_field": "languages"
+      }
+    },
+    "tts": {
+      "path_template": "/v1/speak?model={{voice}}&encoding=mp3",
+      "extra_headers": {},
+      "request_format": {
+        "type": "json_template",
+        "body_template": "{\"text\":\"{{text}}\"}"
+      },
+      "response_format": {
+        "type": "raw_audio_bytes"
+      },
+      "max_chunk_characters": 1800,
+      "default_model": "",
+      "default_voice": "aura-2-thalia-en",
+      "voice_list": {
+        "method": "GET",
+        "path_template": "/v1/models",
+        "items_paths": [
+          "tts"
+        ],
+        "id_field": "canonical_name",
+        "name_field": "name",
+        "category_field": "architecture",
+        "languages_field": "languages"
+      }
+    }
+  },
+  {
+    "preset_id": "cartesia",
+    "display_name": "Cartesia",
+    "summary": "Sonic TTS + Ink ASR + Authenticated Voice Previews",
+    "base_url": "https://api.cartesia.ai",
+    "auth_scheme": {
+      "type": "bearer"
+    },
+    "common_headers": {
+      "Cartesia-Version": "2025-04-16"
+    },
+    "asr": {
+      "path_template": "/stt",
+      "extra_headers": {},
+      "request_format": {
+        "type": "multipart_form_data",
+        "file_field": "file",
+        "audio_content_type": "audio/wav",
+        "filename": "voice.wav",
+        "model_field": "model",
+        "language_field": "language",
+        "language_format": "iso639_1",
+        "extra_fields": {}
+      },
+      "response_format": {
+        "type": "json_path",
+        "path": "text"
+      },
+      "default_model": "ink-whisper"
+    },
+    "tts": {
+      "path_template": "/tts/bytes",
+      "extra_headers": {},
+      "request_format": {
+        "type": "json_template",
+        "body_template": "{\"model_id\":\"{{model}}\",\"transcript\":\"{{text}}\",\"voice\":{\"mode\":\"id\",\"id\":\"{{voice}}\"},\"output_format\":{\"container\":\"wav\",\"encoding\":\"pcm_s16le\",\"sample_rate\":24000}}"
+      },
+      "response_format": {
+        "type": "raw_audio_bytes"
+      },
+      "max_chunk_characters": 2500,
+      "default_model": "sonic-3",
+      "default_voice": "694f9389-aac1-45b6-b726-9d9369183238",
+      "voice_list": {
+        "method": "GET",
+        "path_template": "/voices?limit=50&expand[]=preview_file_url&starting_after={{cursor}}&q={{query}}",
+        "items_paths": [
+          "data"
+        ],
+        "id_field": "id",
+        "name_field": "name",
+        "languages_field": "language",
+        "description_field": "description",
+        "preview_url_field": "preview_file_url",
+        "preview_requires_auth": true,
+        "pagination": {
+          "type": "cursor",
+          "next_path": "next_page"
+        }
+      }
+    }
+  },
+  {
+    "preset_id": "minimax",
+    "display_name": "MiniMax",
+    "summary": "Speech 2.6 / 02 TTS + System & Cloned Voice Listing",
+    "base_url": "https://api.minimax.io",
+    "auth_scheme": {
+      "type": "bearer"
+    },
+    "tts": {
+      "path_template": "/v1/t2a_v2",
+      "extra_headers": {
+        "Accept": "application/json"
+      },
+      "request_format": {
+        "type": "json_template",
+        "body_template": "{\"model\":\"{{model}}\",\"text\":\"{{text}}\",\"stream\":false,\"output_format\":\"hex\",\"voice_setting\":{\"voice_id\":\"{{voice}}\",\"speed\":1.0,\"vol\":1.0,\"pitch\":0},\"audio_setting\":{\"sample_rate\":32000,\"bitrate\":128000,\"format\":\"mp3\",\"channel\":1}}"
+      },
+      "response_format": {
+        "type": "json_hex",
+        "path": "data.audio"
+      },
+      "error_check": {
+        "code_path": "base_resp.status_code",
+        "success_values": [
+          "0"
+        ],
+        "message_path": "base_resp.status_msg"
+      },
+      "max_chunk_characters": 2000,
+      "default_model": "speech-2.6-hd",
+      "default_voice": "male-qn-qingse",
+      "voice_list": {
+        "method": "POST",
+        "path_template": "/v1/get_voice",
+        "body_template": "{\"voice_type\":\"{{scope}}\"}",
+        "items_paths": [
+          "system_voice",
+          "voice_cloning",
+          "voice_generation"
+        ],
+        "id_field": "voice_id",
+        "name_field": "voice_name",
+        "description_field": "description",
+        "scopes": [
+          {
+            "id": "all",
+            "label": "All"
+          },
+          {
+            "id": "system",
+            "label": "System"
+          },
+          {
+            "id": "voice_cloning",
+            "label": "Cloned"
+          },
+          {
+            "id": "voice_generation",
+            "label": "Generated"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "preset_id": "volcengine-doubao",
+    "display_name": "Doubao / Volcano v3 (豆包)",
+    "summary": "Doubao Seed-TTS 2.0 (NDJSON) + BigModel Flash ASR",
+    "base_url": "https://openspeech.bytedance.com",
+    "auth_scheme": {
+      "type": "header",
+      "name": "X-Api-Key"
+    },
+    "asr": {
+      "path_template": "/api/v3/auc/bigmodel/recognize/flash",
+      "extra_headers": {
+        "X-Api-Resource-Id": "volc.bigasr.auc_turbo",
+        "X-Api-Request-Id": "{{uuid}}"
+      },
+      "request_format": {
+        "type": "json_template",
+        "body_template": "{\"audio\":{\"data\":\"{{audio_base64}}\"},\"request\":{\"model_name\":\"bigmodel\"}}"
+      },
+      "response_format": {
+        "type": "json_path",
+        "path": "result.text"
+      },
+      "error_check": {
+        "code_path": "code",
+        "success_values": [
+          "1000",
+          "20000000",
+          "0"
+        ],
+        "message_path": "message"
+      },
+      "default_model": ""
+    },
+    "tts": {
+      "path_template": "/api/v3/tts/unidirectional",
+      "extra_headers": {
+        "X-Api-Resource-Id": "{{model}}",
+        "X-Api-Request-Id": "{{uuid}}",
+        "Accept": "application/json"
+      },
+      "request_format": {
+        "type": "json_template",
+        "body_template": "{\"req_params\":{\"text\":\"{{text}}\",\"speaker\":\"{{voice}}\",\"audio_params\":{\"format\":\"mp3\",\"sample_rate\":24000}}}"
+      },
+      "response_format": {
+        "type": "ndjson_base64",
+        "path": "data"
+      },
+      "error_check": {
+        "code_path": "code",
+        "success_values": [
+          "0",
+          "20000000"
+        ],
+        "message_path": "message"
+      },
+      "max_chunk_characters": 1000,
+      "default_model": "seed-tts-2.0",
+      "default_voice": "zh_female_cancan_mars_bigtts"
+    }
+  },
+  {
+    "preset_id": "openai-compatible",
+    "display_name": "OpenAI-Compatible",
+    "summary": "OpenAI / Groq / Whisper.cpp / Kokoro",
+    "base_url": "https://api.openai.com",
+    "auth_scheme": {
+      "type": "bearer"
+    },
+    "asr": {
+      "path_template": "/v1/audio/transcriptions",
+      "extra_headers": {},
+      "request_format": {
+        "type": "multipart_form_data",
+        "file_field": "file",
+        "audio_content_type": "audio/wav",
+        "filename": "voice.wav",
+        "model_field": "model",
+        "language_field": "language",
+        "language_format": "iso639_1",
+        "extra_fields": {
+          "response_format": "json"
+        }
+      },
+      "response_format": {
+        "type": "json_path",
+        "path": "text"
+      },
+      "default_model": "whisper-1",
+      "model_list": {
+        "method": "GET",
+        "path_template": "/v1/models",
+        "items_paths": [
+          "data"
+        ],
+        "id_field": "id",
+        "name_field": "id"
+      }
+    },
+    "tts": {
+      "path_template": "/v1/audio/speech",
+      "extra_headers": {
+        "Accept": "audio/mpeg"
+      },
+      "request_format": {
+        "type": "json_template",
+        "body_template": "{\"model\":\"{{model}}\",\"input\":\"{{text}}\",\"voice\":\"{{voice}}\",\"response_format\":\"mp3\"}"
+      },
+      "response_format": {
+        "type": "raw_audio_bytes"
+      },
+      "max_chunk_characters": 3500,
+      "default_model": "tts-1",
+      "default_voice": "alloy",
+      "model_list": {
+        "method": "GET",
+        "path_template": "/v1/models",
+        "items_paths": [
+          "data"
+        ],
+        "id_field": "id",
+        "name_field": "id"
+      }
+    }
+  }
+]

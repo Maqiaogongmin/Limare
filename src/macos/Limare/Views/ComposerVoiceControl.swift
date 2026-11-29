@@ -34,6 +34,10 @@ struct ComposerVoiceControl: View {
     @Environment(AppState.self) private var appState
     @Environment(WindowSession.self) private var window
 
+    private var isLiveVoiceActive: Bool {
+        appState.liveVoice.state.isSessionLive
+    }
+
     private var isDictatingHere: Bool {
         appState.voiceInput.isTarget(window.chat) && appState.voiceInput.state.isActive
     }
@@ -50,6 +54,9 @@ struct ComposerVoiceControl: View {
             switch visualPhase {
             case .idle:
                 guard !isDictatingHere else { return }
+                if appState.liveVoice.state.isSessionLive {
+                    appState.liveVoice.hangUp()
+                }
                 appState.voiceInput.setChatStore(window.chat)
                 appState.voiceInput.start()
             case .recording:
@@ -77,7 +84,7 @@ struct ComposerVoiceControl: View {
             .animation(AppMotion.resolved(AppMotion.standard), value: visualPhase)
         }
         .buttonStyle(VoiceMicButtonStyle(phase: visualPhase))
-        .disabled(isDictatingHere && !appState.voiceInput.state.isRecording)
+        .disabled(isLiveVoiceActive || (isDictatingHere && !appState.voiceInput.state.isRecording))
         .help(helpText)
         .accessibilityLabel("Microphone")
         .accessibilityValue(accessibilityStatus)
@@ -89,10 +96,13 @@ struct ComposerVoiceControl: View {
     }
 
     private var helpText: LocalizedStringKey {
+        if isLiveVoiceActive {
+            return "End live voice session to use dictation"
+        }
         switch visualPhase {
-        case .idle: "Voice input (dictation)"
-        case .recording: "Listening… Click to finish and transcribe"
-        case .transcribing: "Transcribing…"
+        case .idle: return "Voice input (dictation)"
+        case .recording: return "Listening… Click to finish and transcribe"
+        case .transcribing: return "Transcribing…"
         }
     }
 

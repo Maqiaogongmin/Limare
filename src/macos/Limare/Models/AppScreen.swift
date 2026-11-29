@@ -9,6 +9,7 @@ enum AppScreen: String, Hashable {
     case settingsExtensions
     case settingsSkills
     case settingsSoul
+    case settingsVoice
     case settingsArchived
     case settingsMCP
     case settingsHooks
@@ -29,6 +30,7 @@ enum AppScreen: String, Hashable {
         case .settingsExtensions: String(localized: "Extensions")
         case .settingsSkills: String(localized: "Skills")
         case .settingsSoul: String(localized: "Personalization")
+        case .settingsVoice: String(localized: "Voice")
         case .settingsArchived: String(localized: "Archived")
         case .settingsMCP: String(localized: "MCP")
         case .settingsHooks: String(localized: "Hooks")

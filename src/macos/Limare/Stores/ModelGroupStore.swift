@@ -261,8 +261,8 @@ final class ModelGroupStore {
 
         switch task {
         case .chat:
-            if OpenAIGPTLiveRouting.isGPTLiveModel(model.id) {
-                return (.notReady(task: .chat, reason: String(localized: "GPT-Live models use live voice WebSocket sessions instead of standard chat completions.")), provider, model)
+            if LiveVoiceRouting.isLiveVoiceModel(model.id) {
+                return (.notReady(task: .chat, reason: String(localized: "Live voice models use real-time WebSocket sessions instead of standard chat completions.")), provider, model)
             }
             if let modality = model.modality {
                 if modality.contains(.textInput) && modality.contains(.textOutput) {
@@ -389,7 +389,7 @@ final class ModelGroupStore {
             )
         }
 
-        if OpenAIGPTLiveRouting.isGPTLiveModel(model.id) {
+        if LiveVoiceRouting.isLiveVoiceModel(model.id) {
             return GroupMemberEligibility(
                 entryId: resolvedEntryId,
                 parsedProviderId: provider.id,

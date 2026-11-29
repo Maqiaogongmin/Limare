@@ -117,6 +117,7 @@ struct ComposerView: View {
     var body: some View {
         VStack(spacing: AppSpacing.xSmall) {
             ComposerQueueStatusBanner()
+            ComposerLiveVoiceBanner()
 
             VStack(alignment: .leading, spacing: AppSpacing.xSmall) {
                 if !window.chat.pendingAttachments.isEmpty {
@@ -463,9 +464,13 @@ private struct ComposerQueueStatusBanner: View {
         window.conversationID
     }
 
+    private var queuedItems: [QueuedConversationInput] {
+        guard let id = activeConversationID else { return [] }
+        return appState.conversationRuns.queuedInputs[id] ?? []
+    }
+
     private var queuedCount: Int {
-        guard let id = activeConversationID else { return 0 }
-        return appState.conversationRuns.queuedInputCount(for: id)
+        queuedItems.count
     }
 
     private var isHeld: Bool {
@@ -475,6 +480,7 @@ private struct ComposerQueueStatusBanner: View {
 
     var body: some View {
         if let convID = activeConversationID, queuedCount > 0 {
+            let preview = queuedItems.first?.message.content.trimmingCharacters(in: .whitespacesAndNewlines)
             HStack(spacing: AppSpacing.small) {
                 Image(systemName: isHeld ? "pause.circle.fill" : "clock.arrow.circlepath")
                     .foregroundStyle(isHeld ? AppColors.statusWarning : Color.secondary)
@@ -484,40 +490,35 @@ private struct ComposerQueueStatusBanner: View {
                     ? "\(queuedCount) queued (paused after stop/error)"
                     : "\(queuedCount) queued for next run"
                 )
-                .font(.caption)
+                .font(.caption.weight(.medium))
                 .foregroundStyle(isHeld ? Color.primary : Color.secondary)
+                .fixedSize()
 
-                Spacer()
-
-                if isHeld {
-                    Button("Resume Queue") {
-                        appState.conversationRuns.resumeQueue(conversationID: convID)
-                    }
-                    .font(.caption.weight(.semibold))
-                    .buttonStyle(.plain)
-                    .foregroundStyle(Color.accentColor)
-
-                    Button("Clear") {
-                        appState.conversationRuns.clearQueue(conversationID: convID)
-                    }
-                    .font(.caption)
-                    .buttonStyle(.plain)
-                    .foregroundStyle(.secondary)
-                } else if !window.chat.isStreaming {
-                    Button("Run Queue") {
-                        appState.conversationRuns.resumeQueue(conversationID: convID)
-                    }
-                    .font(.caption.weight(.semibold))
-                    .buttonStyle(.plain)
-                    .foregroundStyle(Color.accentColor)
-
-                    Button("Clear") {
-                        appState.conversationRuns.clearQueue(conversationID: convID)
-                    }
-                    .font(.caption)
-                    .buttonStyle(.plain)
-                    .foregroundStyle(.secondary)
+                if let preview, !preview.isEmpty {
+                    Text("· “\(preview)”")
+                        .font(.caption)
+                        .foregroundStyle(AppColors.textSecondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
                 }
+
+                Spacer(minLength: AppSpacing.small)
+
+                if isHeld || !window.chat.isStreaming {
+                    Button(isHeld ? "Resume Queue" : "Run Queue") {
+                        appState.conversationRuns.resumeQueue(conversationID: convID)
+                    }
+                    .font(.caption.weight(.semibold))
+                    .buttonStyle(.plain)
+                    .foregroundStyle(Color.accentColor)
+                }
+
+                Button("Clear") {
+                    appState.conversationRuns.clearQueue(conversationID: convID)
+                }
+                .font(.caption)
+                .buttonStyle(.plain)
+                .foregroundStyle(.secondary)
             }
             .padding(.horizontal, AppSpacing.small)
             .padding(.vertical, 6)
@@ -649,6 +650,8 @@ private struct ComposerRunControls: View {
                 .accessibilityLabel("Stop current run")
                 .accessibilityIdentifier("chat.composer.stop")
             }
+
+            ComposerLiveVoiceButton()
 
             // Always present Send Button
             sendButton

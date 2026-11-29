@@ -204,6 +204,8 @@ public struct ProviderSettingsView: View {
 
                     if state.isNew {
                         SettingsBadge("Draft")
+                    } else {
+                        SettingsBadge(state.draft.providerIdentity.displayName)
                     }
                 }
 
@@ -237,7 +239,7 @@ public struct ProviderSettingsView: View {
                         state.saveChanges(store: appState.providers)
                     }
                     .buttonStyle(.charcoalProminent)
-                    .disabled(!state.canConnectOrSave)
+                    .disabled(!state.canConnectOrSave || !state.hasUnsavedChanges(in: appState.providers))
                 }
             }
         }
@@ -247,14 +249,15 @@ public struct ProviderSettingsView: View {
 
     private var connectionSection: some View {
         SettingsSection(title: "Connection", description: "Provider, protocol and credentials. Browser authorization opens in your default browser.") {
-            FormField("Service") {
-                Picker("", selection: Binding(get: { state.draft.providerIdentity }, set: { state.selectPreset($0) })) {
-                    ForEach(ProviderProductPolicy.selectableIdentities, id: \.self) { identity in
-                        Text(identity.displayName).tag(identity)
+            if state.isNew {
+                FormField("Service") {
+                    Picker("", selection: Binding(get: { state.draft.providerIdentity }, set: { state.selectPreset($0) })) {
+                        ForEach(ProviderProductPolicy.selectableIdentities, id: \.self) { identity in
+                            Text(identity.displayName).tag(identity)
+                        }
                     }
+                    .labelsHidden()
                 }
-                .labelsHidden()
-                .disabled(!state.isNew)
             }
             FormField("Provider Name") {
                 TextField("e.g. OpenAI, OpenRouter, Local Ollama", text: $state.draft.name)
@@ -388,15 +391,22 @@ public struct ProviderSettingsView: View {
                             Spacer()
                         }
                     } else {
+                        let showsDefaultSelection = appState.modelGroups.groups.isEmpty
+                        let listHeight = min(CGFloat(max(state.filteredModels.count, 1)) * 46 + 8, 260)
                         ScrollView {
                             LazyVStack(spacing: 4) {
                                 ForEach(state.filteredModels) { model in
-                                    let isSelected = state.draft.selectedModelID == model.id
+                                    let isSelected = showsDefaultSelection && state.draft.selectedModelID == model.id
                                     ModelListRow(
                                         model: model,
                                         isSelected: isSelected,
+                                        showsDefaultSelection: showsDefaultSelection,
                                         onSelect: {
-                                            state.draft.selectedModelID = model.id
+                                            if showsDefaultSelection {
+                                                state.draft.selectedModelID = model.id
+                                            } else {
+                                                state.inspectingModel = model
+                                            }
                                         },
                                         onQuickTest: {
                                             state.quickTestingModel = model
@@ -409,7 +419,7 @@ public struct ProviderSettingsView: View {
                             }
                             .padding(.vertical, 2)
                         }
-                        .frame(minHeight: 140, maxHeight: 260)
+                        .frame(height: listHeight)
                     }
                 }
             }
@@ -635,6 +645,7 @@ public struct ProviderSettingsView: View {
 private struct ModelListRow: View {
     let model: ProviderModel
     let isSelected: Bool
+    var showsDefaultSelection: Bool = true
     let onSelect: () -> Void
     let onQuickTest: () -> Void
     let onInspect: () -> Void
@@ -643,8 +654,10 @@ private struct ModelListRow: View {
         HStack(spacing: AppSpacing.small) {
             Button(action: onSelect) {
                 HStack(spacing: AppSpacing.small) {
-                    SettingsRadioMark(isSelected: isSelected)
-                        .scaleEffect(0.85)
+                    if showsDefaultSelection {
+                        SettingsRadioMark(isSelected: isSelected)
+                            .scaleEffect(0.85)
+                    }
 
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(spacing: 6) {

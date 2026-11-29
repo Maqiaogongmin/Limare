@@ -75,8 +75,10 @@ struct ProviderQuotaSection: View {
                             else if let text = amount.text {
                                 Text(text).monospacedDigit().textSelection(.enabled)
                             } else if let value = amount.value {
-                                Text("\(NSDecimalNumber(decimal: value).stringValue) \(amount.currency)")
-                                    .monospacedDigit().textSelection(.enabled)
+                                Text("\(value.formatted(.number.precision(.fractionLength(2)))) \(amount.currency)")
+                                    .monospacedDigit()
+                                    .textSelection(.enabled)
+                                    .help("\(NSDecimalNumber(decimal: value).stringValue) \(amount.currency)")
                             } else { Text("—") }
                         }.font(.callout)
                         if let fraction = amount.usedFraction {

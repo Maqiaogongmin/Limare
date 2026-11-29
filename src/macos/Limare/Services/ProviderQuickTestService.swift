@@ -174,6 +174,7 @@ final class ProviderQuickTestService: ObservableObject {
     private let geminiTTSClient: GeminiTTSClient
     private let openAISpeechClient: OpenAIAudioSpeechClient
     private let gptLiveClient: OpenAIGPTLiveClient
+    private let liveVoiceClient: LiveVoiceClient
     private let audioValidator: AudioDataValidating
     private let streamFactory: StreamFactory
     private let sleeper: Sleeper
@@ -184,6 +185,7 @@ final class ProviderQuickTestService: ObservableObject {
         geminiTTSClient: GeminiTTSClient = GeminiTTSClient(),
         openAISpeechClient: OpenAIAudioSpeechClient = OpenAIAudioSpeechClient(),
         gptLiveClient: OpenAIGPTLiveClient = OpenAIGPTLiveClient(),
+        liveVoiceClient: LiveVoiceClient? = nil,
         audioValidator: AudioDataValidating = AVAudioDataValidator(),
         streamFactory: StreamFactory? = nil,
         sleeper: @escaping Sleeper = { try await Task.sleep(nanoseconds: $0) }
@@ -192,6 +194,7 @@ final class ProviderQuickTestService: ObservableObject {
         self.geminiTTSClient = geminiTTSClient
         self.openAISpeechClient = openAISpeechClient
         self.gptLiveClient = gptLiveClient
+        self.liveVoiceClient = liveVoiceClient ?? LiveVoiceClient(sleeper: sleeper, gptLiveClient: gptLiveClient)
         self.audioValidator = audioValidator
         self.streamFactory = streamFactory ?? { provider, apiKey, modelID, messages, tools, options, attachmentResolver, onDiagnostics in
             client.streamChat(
@@ -209,10 +212,16 @@ final class ProviderQuickTestService: ObservableObject {
     }
 
     static func applicableKinds(for model: ProviderModel, in provider: ProviderConfiguration? = nil) -> [QuickTestKind] {
-        if OpenAIGPTLiveRouting.isGPTLiveModel(model.id) {
-            if provider?.authenticationMode == .oauth {
+        if let provider {
+            switch LiveVoiceRouting.route(provider: provider, modelID: model.id) {
+            case .supported:
+                return [.liveVoice]
+            case .unsupported:
                 return []
+            case .notLiveModel:
+                break
             }
+        } else if LiveVoiceRouting.isLiveVoiceModel(model.id) {
             return [.liveVoice]
         }
 
@@ -650,13 +659,13 @@ final class ProviderQuickTestService: ObservableObject {
         startTime: ContinuousClock.Instant
     ) async -> QuickTestResult {
         do {
-            let info = try await gptLiveClient.probeConnection(
+            let info = try await liveVoiceClient.probeConnection(
                 provider: provider,
                 apiKey: apiKey,
                 modelID: model.id
             )
             let dur = Self.seconds(since: startTime)
-            let out = String(localized: "GPT-Live session started (id: \(info.id), status: \(info.status)).")
+            let out = String(localized: "\(info.protocolKind.displayName) session started (id: \(info.id), status: \(info.status)).")
             return QuickTestResult(
                 kind: .liveVoice,
                 status: .passed(duration: dur, output: out),

@@ -1,0 +1,274 @@
+{
+  "schema_version": 1,
+  "suggestions": {
+    "google-gemini": {
+      "live_models": [
+        "gemini-3.8-live",
+        "gemini-3.8-live-extended-thinking"
+      ],
+      "live_voices": [
+        { "id": "Puck", "label": "Puck — Upbeat" },
+        { "id": "Kore", "label": "Kore — Firm" },
+        { "id": "Charon", "label": "Charon — Informative" },
+        { "id": "Fenrir", "label": "Fenrir — Excitable" },
+        { "id": "Aoede", "label": "Aoede — Breezy" },
+        { "id": "Leda", "label": "Leda — Youthful" },
+        { "id": "Orus", "label": "Orus — Firm" },
+        { "id": "Zephyr", "label": "Zephyr — Bright" },
+        { "id": "Achernar", "label": "Achernar — Soft" },
+        { "id": "Achird", "label": "Achird — Friendly" },
+        { "id": "Algenib", "label": "Algenib — Gravelly" },
+        { "id": "Algieba", "label": "Algieba — Smooth" },
+        { "id": "Alnilam", "label": "Alnilam — Firm" },
+        { "id": "Autonoe", "label": "Autonoe — Bright" },
+        { "id": "Callirrhoe", "label": "Callirrhoe — Easy-going" },
+        { "id": "Despina", "label": "Despina — Smooth" },
+        { "id": "Enceladus", "label": "Enceladus — Breathy" },
+        { "id": "Erinome", "label": "Erinome — Clear" },
+        { "id": "Gacrux", "label": "Gacrux — Mature" },
+        { "id": "Iapetus", "label": "Iapetus — Clear" },
+        { "id": "Laomedeia", "label": "Laomedeia — Upbeat" },
+        { "id": "Pulcherrima", "label": "Pulcherrima — Forward" },
+        { "id": "Rasalgethi", "label": "Rasalgethi — Informative" },
+        { "id": "Sadachbia", "label": "Sadachbia — Lively" },
+        { "id": "Sadaltager", "label": "Sadaltager — Knowledgeable" },
+        { "id": "Schedar", "label": "Schedar — Even" },
+        { "id": "Sulafat", "label": "Sulafat — Warm" },
+        { "id": "Umbriel", "label": "Umbriel — Easy-going" },
+        { "id": "Vindemiatrix", "label": "Vindemiatrix — Gentle" },
+        { "id": "Zubenelgenubi", "label": "Zubenelgenubi — Casual" }
+      ],
+      "tts_models": [
+        "gemini-3.8-flash-tts"
+      ],
+      "tts_voices": [
+        { "id": "Kore", "label": "Kore — Firm" },
+        { "id": "Puck", "label": "Puck — Upbeat" },
+        { "id": "Charon", "label": "Charon — Informative" },
+        { "id": "Fenrir", "label": "Fenrir — Excitable" },
+        { "id": "Aoede", "label": "Aoede — Breezy" },
+        { "id": "Leda", "label": "Leda — Youthful" },
+        { "id": "Orus", "label": "Orus — Firm" },
+        { "id": "Zephyr", "label": "Zephyr — Bright" },
+        { "id": "Achernar", "label": "Achernar — Soft" },
+        { "id": "Achird", "label": "Achird — Friendly" },
+        { "id": "Algenib", "label": "Algenib — Gravelly" },
+        { "id": "Algieba", "label": "Algieba — Smooth" },
+        { "id": "Alnilam", "label": "Alnilam — Firm" },
+        { "id": "Autonoe", "label": "Autonoe — Bright" },
+        { "id": "Callirrhoe", "label": "Callirrhoe — Easy-going" },
+        { "id": "Despina", "label": "Despina — Smooth" },
+        { "id": "Enceladus", "label": "Enceladus — Breathy" },
+        { "id": "Erinome", "label": "Erinome — Clear" },
+        { "id": "Gacrux", "label": "Gacrux — Mature" },
+        { "id": "Iapetus", "label": "Iapetus — Clear" },
+        { "id": "Laomedeia", "label": "Laomedeia — Upbeat" },
+        { "id": "Pulcherrima", "label": "Pulcherrima — Forward" },
+        { "id": "Rasalgethi", "label": "Rasalgethi — Informative" },
+        { "id": "Sadachbia", "label": "Sadachbia — Lively" },
+        { "id": "Sadaltager", "label": "Sadaltager — Knowledgeable" },
+        { "id": "Schedar", "label": "Schedar — Even" },
+        { "id": "Sulafat", "label": "Sulafat — Warm" },
+        { "id": "Umbriel", "label": "Umbriel — Easy-going" },
+        { "id": "Vindemiatrix", "label": "Vindemiatrix — Gentle" },
+        { "id": "Zubenelgenubi", "label": "Zubenelgenubi — Casual" }
+      ]
+    },
+    "openai": {
+      "live_models": [
+        "gpt-realtime",
+        "gpt-realtime-mini",
+        "gpt-realtime-2.1",
+        "gpt-realtime-2.1-mini",
+        "gpt-live-1.1",
+        "gpt-live-1"
+      ],
+      "live_voices": [
+        { "id": "marin", "label": "Marin (Recommended)" },
+        { "id": "cedar", "label": "Cedar (Recommended)" },
+        { "id": "alloy", "label": "Alloy (Neutral)" },
+        { "id": "ash", "label": "Ash (Clear)" },
+        { "id": "ballad", "label": "Ballad (Warm)" },
+        { "id": "coral", "label": "Coral (Friendly)" },
+        { "id": "echo", "label": "Echo (Resonant)" },
+        { "id": "sage", "label": "Sage (Calm)" },
+        { "id": "shimmer", "label": "Shimmer (Bright)" },
+        { "id": "verse", "label": "Verse (Expressive)" }
+      ],
+      "asr_models": [
+        "gpt-4o-mini-transcribe",
+        "gpt-4o-transcribe",
+        "whisper-1"
+      ],
+      "tts_models": [
+        "gpt-4o-mini-tts",
+        "tts-1",
+        "tts-1-hd"
+      ],
+      "tts_voices": [
+        { "id": "coral", "label": "Coral" },
+        { "id": "alloy", "label": "Alloy" },
+        { "id": "ash", "label": "Ash" },
+        { "id": "ballad", "label": "Ballad" },
+        { "id": "echo", "label": "Echo" },
+        { "id": "fable", "label": "Fable" },
+        { "id": "nova", "label": "Nova" },
+        { "id": "onyx", "label": "Onyx" },
+        { "id": "sage", "label": "Sage" },
+        { "id": "shimmer", "label": "Shimmer" },
+        { "id": "verse", "label": "Verse" }
+      ]
+    },
+    "xai": {
+      "live_models": [
+        "grok-voice-latest",
+        "grok-voice-3.0"
+      ],
+      "live_voices": [
+        { "id": "ara", "label": "Ara — Warm, Friendly" },
+        { "id": "rex", "label": "Rex — Confident, Clear" },
+        { "id": "sal", "label": "Sal — Smooth, Balanced" },
+        { "id": "eve", "label": "Eve — Energetic, Upbeat" },
+        { "id": "leo", "label": "Leo — Authoritative" }
+      ],
+      "tts_models": [
+        "grok-voice-latest"
+      ],
+      "tts_voices": [
+        { "id": "ara", "label": "Ara — Warm, Friendly" },
+        { "id": "rex", "label": "Rex — Confident, Clear" },
+        { "id": "sal", "label": "Sal — Smooth, Balanced" },
+        { "id": "eve", "label": "Eve — Energetic, Upbeat" },
+        { "id": "leo", "label": "Leo — Authoritative" }
+      ]
+    },
+    "dashscope": {
+      "live_models": [
+        "qwen-omni-turbo-realtime",
+        "qwen3-omni-flash-realtime",
+        "qwen3.8-omni-flash-realtime"
+      ],
+      "live_voices": [
+        { "id": "Cherry", "label": "Cherry — Warm, Friendly" },
+        { "id": "Serena", "label": "Serena — Gentle" },
+        { "id": "Ethan", "label": "Ethan — Steady" },
+        { "id": "Chelsie", "label": "Chelsie — Bright" },
+        { "id": "Tina", "label": "Tina — Clear" }
+      ],
+      "asr_models": [
+        "qwen3-asr-flash"
+      ],
+      "tts_models": [
+        "qwen3-tts-flash",
+        "qwen-tts"
+      ],
+      "tts_voices": [
+        { "id": "Cherry", "label": "Cherry — Warm, Friendly" },
+        { "id": "Serena", "label": "Serena — Gentle" },
+        { "id": "Ethan", "label": "Ethan — Steady" },
+        { "id": "Chelsie", "label": "Chelsie — Bright" },
+        { "id": "Dylan", "label": "Dylan — Beijing" },
+        { "id": "Jada", "label": "Jada — Wu" },
+        { "id": "Sunny", "label": "Sunny — Sichuan" }
+      ]
+    },
+    "fish-audio": {
+      "tts_models": [
+        "s2.1-pro",
+        "s2.1-pro-free",
+        "s2-pro",
+        "s3-pro",
+        "drama-3"
+      ]
+    },
+    "elevenlabs": {
+      "asr_models": [
+        "scribe_v2",
+        "scribe_v1"
+      ],
+      "tts_models": [
+        "eleven_flash_v2_5",
+        "eleven_multilingual_v2",
+        "eleven_turbo_v2_5",
+        "eleven_v3"
+      ],
+      "tts_voices": [
+        { "id": "JBFqnCBsd6RMkjVDRZzb", "label": "George (Default)" },
+        { "id": "21m00Tcm4TlvDq8ikWAM", "label": "Rachel" },
+        { "id": "EXAVITQu4vr4xnSDxMaL", "label": "Bella" }
+      ]
+    },
+    "deepgram": {
+      "asr_models": [
+        "nova-3",
+        "nova-2",
+        "enhanced"
+      ],
+      "tts_voices": [
+        { "id": "aura-2-thalia-en", "label": "Thalia (Aura 2)" },
+        { "id": "aura-2-andromeda-en", "label": "Andromeda (Aura 2)" },
+        { "id": "aura-2-apollo-en", "label": "Apollo (Aura 2)" },
+        { "id": "aura-asteria-en", "label": "Asteria (Aura 1)" }
+      ]
+    },
+    "cartesia": {
+      "asr_models": [
+        "ink-whisper"
+      ],
+      "tts_models": [
+        "sonic-3",
+        "sonic-2"
+      ],
+      "tts_voices": [
+        { "id": "694f9389-aac1-45b6-b726-9d9369183238", "label": "Katie — Friendly" },
+        { "id": "a0e99841-438c-4a64-b679-ae501e7d6091", "label": "Barbershop Man" }
+      ]
+    },
+    "minimax": {
+      "tts_models": [
+        "speech-2.6-hd",
+        "speech-2.6-turbo",
+        "speech-02-hd",
+        "speech-02-turbo"
+      ],
+      "tts_voices": [
+        { "id": "male-qn-qingse", "label": "青涩青年音色 (System)" },
+        { "id": "female-shaonv", "label": "少女音色 (System)" },
+        { "id": "female-yujie", "label": "御姐音色 (System)" },
+        { "id": "English_expressive_narrator", "label": "Expressive Narrator (System)" }
+      ]
+    },
+    "volcengine-doubao": {
+      "tts_models": [
+        "seed-tts-2.0",
+        "seed-tts-1.1",
+        "volc.service_type.10029"
+      ],
+      "tts_voices": [
+        { "id": "zh_female_cancan_mars_bigtts", "label": "灿灿 / Shiny (2.0)" },
+        { "id": "zh_male_M392_conversation_wvae_bigtts", "label": "阳光男声 (2.0)" },
+        { "id": "zh_female_shuangkuaisisi_moon_bigtts", "label": "爽快思思 (Moon)" }
+      ]
+    },
+    "openai-compatible": {
+      "asr_models": [
+        "whisper-1",
+        "gpt-4o-mini-transcribe",
+        "gpt-4o-transcribe"
+      ],
+      "tts_models": [
+        "tts-1",
+        "tts-1-hd",
+        "gpt-4o-mini-tts"
+      ],
+      "tts_voices": [
+        { "id": "alloy", "label": "Alloy" },
+        { "id": "nova", "label": "Nova" },
+        { "id": "shimmer", "label": "Shimmer" },
+        { "id": "echo", "label": "Echo" },
+        { "id": "onyx", "label": "Onyx" },
+        { "id": "fable", "label": "Fable" }
+      ]
+    }
+  }
+}

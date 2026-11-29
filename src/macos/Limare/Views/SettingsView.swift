@@ -18,6 +18,8 @@ struct SettingsDetailView: View {
                 SkillsSettingsView()
             case .settingsSoul:
                 SoulSettingsView()
+            case .settingsVoice:
+                VoiceSettingsView()
             case .settingsArchived:
                 ArchivedConversationsSettingsView()
             case .settingsMCP:

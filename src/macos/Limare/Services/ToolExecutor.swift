@@ -1162,6 +1162,10 @@ final class ToolExecutor {
         if arguments.path.hasPrefix("limare://attachments/") {
             return try await executeAttachmentFileRead(arguments: arguments, onUpdate: onUpdate)
         }
+        if arguments.path.hasPrefix("limare://artifacts/") || arguments.path.hasPrefix("artifact://"),
+           let artifactID = Self.artifactUUID(from: arguments.path) {
+            return try await executeArtifactFileRead(artifactID: artifactID, arguments: arguments, onUpdate: onUpdate)
+        }
         let context = try fileContext(path: arguments.path, mustExist: true)
         let approval = await authorize(
             context.request(toolName: call.function.name, action: "Read"),
@@ -1307,6 +1311,47 @@ final class ToolExecutor {
         onUpdate(.init(state: .completed, approvalState: .notRequired, output: output))
         logs.info("Tool", "Read attached \(classification.kind.rawValue) file \(url.lastPathComponent) (\(size) bytes).")
         return .init(content: output, isError: false, approvalState: .notRequired, durationMilliseconds: milliseconds(since: startedAt))
+    }
+
+    private func executeArtifactFileRead(
+        artifactID: UUID,
+        arguments: ReadArguments,
+        onUpdate: @escaping UpdateHandler
+    ) async throws -> ToolExecutionOutcome {
+        let startedAt = ContinuousClock.now
+        let convID = hookExecutionScope?.conversationID
+            ?? activeConversationIDProvider?()
+            ?? browserActionConversationID
+        guard let convID else {
+            throw ToolExecutorError.invalidArguments("Active conversation required for artifact resolution.")
+        }
+        guard let store = artifactStore else {
+            throw ArtifactStoreError.storeUnavailable
+        }
+        let descriptor = try store.resolveDescriptor(artifactID: artifactID, conversationID: convID)
+        let fileURL = try store.resolveFileURL(artifactID: artifactID, conversationID: convID)
+        onUpdate(.init(state: .running, approvalState: .notRequired, output: ""))
+
+        if descriptor.mimeType.lowercased().hasPrefix("image/")
+            || UTType(filenameExtension: fileURL.pathExtension)?.conforms(to: .image) == true {
+            return try readImageFile(fileURL, approval: .notRequired, startedAt: startedAt, onUpdate: onUpdate)
+        }
+
+        let fileTools = files
+        let content = try await Self.runOffMainActor {
+            try fileTools.read(url: fileURL)
+        }
+        let readByteCap = arguments.limit != nil
+            ? Self.maximumExplicitFileReadBytes
+            : Self.defaultUnboundedFileReadBytes
+        let boundedContent: String
+        switch FileReadWindow.apply(content, offset: arguments.offset, limit: arguments.limit, maximumBytes: readByteCap) {
+        case .success(let window): boundedContent = window
+        case .failure(let failure): throw ToolExecutorError.invalidArguments(failure.message)
+        }
+        onUpdate(.init(state: .completed, approvalState: .notRequired, output: boundedContent))
+        logs.info("Tool", "Read conversation artifact '\(descriptor.filename)' (\(artifactID.uuidString)).")
+        return .init(content: boundedContent, isError: false, approvalState: .notRequired, durationMilliseconds: milliseconds(since: startedAt))
     }
 
     private func executeFileList(

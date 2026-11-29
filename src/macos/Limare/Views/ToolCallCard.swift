@@ -59,7 +59,9 @@ struct ToolCallCard: View {
     private static let chevronWidth: CGFloat = 10
     private static let statusWidth: CGFloat = 14
     /// Where the row's text starts, so its notices and details line up under the tool name.
-    private static let contentIndent = chevronWidth + AppSpacing.small + statusWidth + AppSpacing.small
+    private var contentIndent: CGFloat {
+        Self.chevronWidth + AppSpacing.small + (showsStatus ? Self.statusWidth + AppSpacing.small : 0)
+    }
 
     /// A call that went well needs no mark; one that is running, waiting or did not succeed shows it.
     private var showsStatus: Bool { presentation.tone != .success }
@@ -77,12 +79,12 @@ struct ToolCallCard: View {
                         .foregroundStyle(.secondary)
                         .frame(width: Self.chevronWidth)
 
-                    Image(systemName: presentation.symbolName)
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(statusColor)
-                        .opacity(showsStatus ? 1 : 0)
-                        .frame(width: Self.statusWidth)
-                        .accessibilityHidden(!showsStatus)
+                    if showsStatus {
+                        Image(systemName: presentation.symbolName)
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(statusColor)
+                            .frame(width: Self.statusWidth)
+                    }
 
                     // What the call does, in words, leads; the tool's own name follows, quieter.
                     // The summary is the one part that gives way when the row is narrow: every
@@ -160,7 +162,7 @@ struct ToolCallCard: View {
                         Label("No output for \(seconds) seconds", systemImage: "exclamationmark.triangle.fill")
                             .font(AppTypography.interfaceCaption)
                             .foregroundStyle(AppColors.textSecondary)
-                            .padding(.leading, Self.contentIndent)
+                            .padding(.leading, contentIndent)
                     }
                 }
             }
@@ -170,7 +172,7 @@ struct ToolCallCard: View {
                     .font(AppTypography.interfaceCaption)
                     .foregroundStyle(AppColors.textSecondary)
                     .textSelection(.enabled)
-                    .padding(.leading, Self.contentIndent)
+                    .padding(.leading, contentIndent)
                     .padding(.vertical, AppSpacing.xxSmall)
             }
 
@@ -190,7 +192,7 @@ struct ToolCallCard: View {
                     }
                     Spacer()
                 }
-                .padding(.leading, Self.contentIndent)
+                .padding(.leading, contentIndent)
                 .padding(.bottom, AppSpacing.xxSmall)
                 .help(notice.paths.joined(separator: "\n"))
             }
@@ -198,19 +200,19 @@ struct ToolCallCard: View {
             // A fold shows its answered questions outside it; inside, only an open row repeats them.
             if toolCall.questionResolution != nil, !isInExecutionFold || isExpanded {
                 AnsweredQuestionsView(toolCall: toolCall)
-                    .padding(.leading, Self.contentIndent)
+                    .padding(.leading, contentIndent)
                     .padding(.vertical, AppSpacing.xxSmall)
             }
 
             if let targetURL = resolvedFileTargetURL {
                 FileArtifactCard(fileURL: targetURL)
-                    .padding(.leading, Self.contentIndent)
+                    .padding(.leading, contentIndent)
                     .padding(.bottom, AppSpacing.xxSmall)
             }
 
             if isExpanded {
                 ToolCallDetails(toolCall: toolCall)
-                    .padding(.leading, Self.contentIndent)
+                    .padding(.leading, contentIndent)
                     .padding(.vertical, AppSpacing.xSmall)
             }
         }
