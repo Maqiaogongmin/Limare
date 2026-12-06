@@ -291,7 +291,9 @@ struct VoiceSettingsView: View {
     }
 
     private func startNewServiceFromPreset(_ preset: SpeechServiceSpecExport) {
-        let defaultProviderID = preset.presetID == "openai-compatible" ? eligibleProviders.first?.id : nil
+        let defaultProviderID = SpeechServicePresetCatalog.supportsExistingProviderBinding(presetID: preset.presetID)
+            ? eligibleProviders.first?.id
+            : nil
         newServiceDraft = SpeechServicePresetCatalog.makeProfile(from: preset, existingProviderID: defaultProviderID)
         newServiceStatusHint = nil
         newServiceToken = UUID()
@@ -300,7 +302,7 @@ struct VoiceSettingsView: View {
 
     private func startImportedLiveService(from option: LiveVoiceModelOption) {
         if let preset = SpeechServicePresetCatalog.livePreset(for: option.protocolKind) {
-            var draft = SpeechServicePresetCatalog.makeProfile(from: preset, existingProviderID: option.provider.id)
+            var draft = SpeechServicePresetCatalog.makeProfile(from: preset)
             draft.credentialSource = .existingProvider(option.provider.id)
             draft.baseURL = option.provider.baseURL
             draft.name = option.model.displayName
@@ -395,7 +397,6 @@ private struct VoiceOverviewDetailView: View {
     @State private var micStatus: MicrophonePermissionStatus = .notDetermined
     @State private var openDropdown: OverviewDropdownKind?
     private let micAuthorizer = MacMicrophonePermissionAuthorizer()
-    private let groupState = ModelGroupsSettingsState()
 
     private enum OverviewDropdownKind: Hashable {
         case liveRoute
@@ -406,11 +407,9 @@ private struct VoiceOverviewDetailView: View {
     private enum SpeechRouteOption: Hashable {
         case system
         case speechService(UUID)
-        case modelGroup(String)
     }
 
     private var store: SpeechServiceProfileStore { appState.speechServices }
-    private var modelGroups: ModelGroupStore { appState.modelGroups }
 
     private var liveProfiles: [SpeechServiceProfile] {
         store.profiles.filter(\.supportsLive)
@@ -428,18 +427,12 @@ private struct VoiceOverviewDetailView: View {
         if let active = store.activeASRProfile {
             return .speechService(active.id)
         }
-        if let gid = modelGroups.voiceInputGroupId, modelGroups.group(for: gid) != nil {
-            return .modelGroup(gid)
-        }
         return .system
     }
 
     private var currentTTSRoute: SpeechRouteOption {
         if let active = store.activeTTSProfile {
             return .speechService(active.id)
-        }
-        if let gid = modelGroups.voiceOutputGroupId, modelGroups.group(for: gid) != nil {
-            return .modelGroup(gid)
         }
         return .system
     }
@@ -454,11 +447,6 @@ private struct VoiceOverviewDetailView: View {
             return String(localized: "System Speech (Auto)")
         case .speechService:
             return store.activeASRProfile?.name ?? String(localized: "System Speech (Auto)")
-        case .modelGroup(let gid):
-            if let group = modelGroups.group(for: gid) {
-                return "\(group.name) (\(String(localized: "Group")))"
-            }
-            return String(localized: "System Speech (Auto)")
         }
     }
 
@@ -468,11 +456,6 @@ private struct VoiceOverviewDetailView: View {
             return String(localized: "System Voice (Auto)")
         case .speechService:
             return store.activeTTSProfile?.name ?? String(localized: "System Voice (Auto)")
-        case .modelGroup(let gid):
-            if let group = modelGroups.group(for: gid) {
-                return "\(group.name) (\(String(localized: "Group")))"
-            }
-            return String(localized: "System Voice (Auto)")
         }
     }
 
@@ -495,19 +478,20 @@ private struct VoiceOverviewDetailView: View {
                             Text("None")
                                 .font(AppTypography.interfaceSubheadline)
                                 .foregroundStyle(AppColors.textSecondary)
-                            if let gemini = SpeechServicePresetCatalog.preset(id: "google-gemini") {
+                            if let firstLive = SpeechServicePresetCatalog.presets.first(where: { $0.live != nil }) {
                                 Button("Add") {
-                                    onAddServicePreset(gemini)
+                                    onAddServicePreset(firstLive)
                                 }
                                 .buttonStyle(.settingsOutline)
                             }
                         }
                     } else {
-                        overviewSelectField(
-                            kind: .liveRoute,
-                            selectedText: currentLiveRouteLabel
+                        InlineSelectField(
+                            isOpen: openDropdown == .liveRoute,
+                            selectedText: currentLiveRouteLabel,
+                            onToggle: { openDropdown = openDropdown == .liveRoute ? nil : .liveRoute }
                         ) {
-                            overviewDropdownPanel(maxHeight: 200) {
+                            InlineDropdownPanel(maxHeight: 200) {
                                 InlineDropdownOptionRow(
                                     title: String(localized: "Off"),
                                     isSelected: store.activeLiveProfile == nil
@@ -551,124 +535,72 @@ private struct VoiceOverviewDetailView: View {
                 SettingsDivider()
 
                 // Voice Input (ASR)
-                VStack(alignment: .leading, spacing: AppSpacing.xSmall) {
-                    SettingsRow("Voice Input (ASR)", caption: "Dictation microphone transcription.") {
-                        overviewSelectField(
-                            kind: .asrRoute,
-                            selectedText: currentASRRouteLabel
-                        ) {
-                            overviewDropdownPanel(maxHeight: 220) {
-                                InlineDropdownOptionRow(
-                                    title: String(localized: "System Speech (Auto)"),
-                                    isSelected: currentASRRoute == .system
-                                ) {
-                                    store.setActiveASR(id: nil)
-                                    modelGroups.voiceInputGroupId = nil
-                                    openDropdown = nil
-                                }
+                SettingsRow("Voice Input (ASR)", caption: "Dictation microphone transcription.") {
+                    InlineSelectField(
+                        isOpen: openDropdown == .asrRoute,
+                        selectedText: currentASRRouteLabel,
+                        onToggle: { openDropdown = openDropdown == .asrRoute ? nil : .asrRoute }
+                    ) {
+                        InlineDropdownPanel(maxHeight: 220) {
+                            InlineDropdownOptionRow(
+                                title: String(localized: "System Speech (Auto)"),
+                                isSelected: currentASRRoute == .system
+                            ) {
+                                store.setActiveASR(id: nil)
+                                openDropdown = nil
+                            }
 
-                                if !asrProfiles.isEmpty {
-                                    overviewDropdownSectionHeader("Voice Services")
-                                    ForEach(asrProfiles) { profile in
-                                        InlineDropdownOptionRow(
-                                            title: profile.name,
-                                            isSelected: currentASRRoute == .speechService(profile.id)
-                                        ) {
-                                            store.setActiveASR(id: profile.id)
-                                            modelGroups.voiceInputGroupId = nil
-                                            openDropdown = nil
-                                        }
-                                    }
-                                }
-
-                                if !modelGroups.groups.isEmpty {
-                                    overviewDropdownSectionHeader("Model Groups")
-                                    ForEach(modelGroups.groups) { group in
-                                        InlineDropdownOptionRow(
-                                            title: "\(group.name) (\(String(localized: "Group")))",
-                                            isSelected: currentASRRoute == .modelGroup(group.id)
-                                        ) {
-                                            store.setActiveASR(id: nil)
-                                            modelGroups.voiceInputGroupId = group.id
-                                            openDropdown = nil
-                                        }
+                            if !asrProfiles.isEmpty {
+                                InlineDropdownSectionHeader("Voice Services")
+                                ForEach(asrProfiles) { profile in
+                                    InlineDropdownOptionRow(
+                                        title: profile.name,
+                                        isSelected: currentASRRoute == .speechService(profile.id)
+                                    ) {
+                                        store.setActiveASR(id: profile.id)
+                                        openDropdown = nil
                                     }
                                 }
                             }
                         }
-                        .frame(width: 240, alignment: .trailing)
                     }
-
-                    if case .modelGroup(let gid) = currentASRRoute,
-                       let note = groupState.voiceInputStatus(
-                           for: gid,
-                           store: modelGroups,
-                           providers: appState.providers.providers
-                       ) {
-                        InlineStatus(kind: .info, message: "\(note)")
-                    }
+                    .frame(width: 240, alignment: .trailing)
                 }
                 .zIndex(openDropdown == .asrRoute ? 50 : 0)
 
                 SettingsDivider()
 
                 // Voice Output (TTS)
-                VStack(alignment: .leading, spacing: AppSpacing.xSmall) {
-                    SettingsRow("Voice Output (TTS)", caption: "Message read-aloud synthesis.") {
-                        overviewSelectField(
-                            kind: .ttsRoute,
-                            selectedText: currentTTSRouteLabel
-                        ) {
-                            overviewDropdownPanel(maxHeight: 220) {
-                                InlineDropdownOptionRow(
-                                    title: String(localized: "System Voice (Auto)"),
-                                    isSelected: currentTTSRoute == .system
-                                ) {
-                                    store.setActiveTTS(id: nil)
-                                    modelGroups.voiceOutputGroupId = nil
-                                    openDropdown = nil
-                                }
+                SettingsRow("Voice Output (TTS)", caption: "Message read-aloud synthesis.") {
+                    InlineSelectField(
+                        isOpen: openDropdown == .ttsRoute,
+                        selectedText: currentTTSRouteLabel,
+                        onToggle: { openDropdown = openDropdown == .ttsRoute ? nil : .ttsRoute }
+                    ) {
+                        InlineDropdownPanel(maxHeight: 220) {
+                            InlineDropdownOptionRow(
+                                title: String(localized: "System Voice (Auto)"),
+                                isSelected: currentTTSRoute == .system
+                            ) {
+                                store.setActiveTTS(id: nil)
+                                openDropdown = nil
+                            }
 
-                                if !ttsProfiles.isEmpty {
-                                    overviewDropdownSectionHeader("Voice Services")
-                                    ForEach(ttsProfiles) { profile in
-                                        InlineDropdownOptionRow(
-                                            title: profile.name,
-                                            isSelected: currentTTSRoute == .speechService(profile.id)
-                                        ) {
-                                            store.setActiveTTS(id: profile.id)
-                                            modelGroups.voiceOutputGroupId = nil
-                                            openDropdown = nil
-                                        }
-                                    }
-                                }
-
-                                if !modelGroups.groups.isEmpty {
-                                    overviewDropdownSectionHeader("Model Groups")
-                                    ForEach(modelGroups.groups) { group in
-                                        InlineDropdownOptionRow(
-                                            title: "\(group.name) (\(String(localized: "Group")))",
-                                            isSelected: currentTTSRoute == .modelGroup(group.id)
-                                        ) {
-                                            store.setActiveTTS(id: nil)
-                                            modelGroups.voiceOutputGroupId = group.id
-                                            openDropdown = nil
-                                        }
+                            if !ttsProfiles.isEmpty {
+                                InlineDropdownSectionHeader("Voice Services")
+                                ForEach(ttsProfiles) { profile in
+                                    InlineDropdownOptionRow(
+                                        title: profile.name,
+                                        isSelected: currentTTSRoute == .speechService(profile.id)
+                                    ) {
+                                        store.setActiveTTS(id: profile.id)
+                                        openDropdown = nil
                                     }
                                 }
                             }
                         }
-                        .frame(width: 240, alignment: .trailing)
                     }
-
-                    if case .modelGroup(let gid) = currentTTSRoute,
-                       let note = groupState.voiceOutputStatus(
-                           for: gid,
-                           store: modelGroups,
-                           providers: appState.providers.providers
-                       ) {
-                        InlineStatus(kind: .info, message: "\(note)")
-                    }
+                    .frame(width: 240, alignment: .trailing)
                 }
                 .zIndex(openDropdown == .ttsRoute ? 50 : 0)
             }
@@ -677,23 +609,25 @@ private struct VoiceOverviewDetailView: View {
             if store.profiles.isEmpty {
                 SettingsSection(title: "Voice Services") {
                     VStack(alignment: .leading, spacing: AppSpacing.small) {
-                        Text("Add Google Gemini, OpenAI, Fish Audio, MiniMax, Doubao, DashScope, ElevenLabs, Deepgram, Cartesia, or any OpenAI-compatible service under one unified profile.")
+                        Text("Add a built-in voice preset or any OpenAI-compatible speech service under one unified profile.")
                             .font(AppTypography.interfaceCaption)
                             .foregroundStyle(AppColors.textSecondary)
                             .fixedSize(horizontal: false, vertical: true)
 
+                        let featured = Array(SpeechServicePresetCatalog.presets.prefix(2))
                         HStack(spacing: AppSpacing.small) {
-                            if let gemini = SpeechServicePresetCatalog.preset(id: "google-gemini") {
-                                Button("Add Google Gemini") {
-                                    onAddServicePreset(gemini)
+                            ForEach(Array(featured.enumerated()), id: \.element.presetID) { idx, preset in
+                                if idx == 0 {
+                                    Button("Add \(preset.displayName)") {
+                                        onAddServicePreset(preset)
+                                    }
+                                    .buttonStyle(.charcoalProminent)
+                                } else {
+                                    Button("Add \(preset.displayName)") {
+                                        onAddServicePreset(preset)
+                                    }
+                                    .buttonStyle(.settingsOutline)
                                 }
-                                .buttonStyle(.charcoalProminent)
-                            }
-                            if let fish = SpeechServicePresetCatalog.preset(id: "fish-audio") {
-                                Button("Add Fish Audio") {
-                                    onAddServicePreset(fish)
-                                }
-                                .buttonStyle(.settingsOutline)
                             }
                         }
                     }
@@ -757,79 +691,6 @@ private struct VoiceOverviewDetailView: View {
             refreshMicStatus()
         }
         #endif
-    }
-
-    private func overviewSelectField<DropdownContent: View>(
-        kind: OverviewDropdownKind,
-        selectedText: String,
-        @ViewBuilder dropdown: () -> DropdownContent
-    ) -> some View {
-        let isOpen = openDropdown == kind
-        let shape = RoundedRectangle(cornerRadius: AppRadius.row, style: .continuous)
-
-        return Button {
-            openDropdown = isOpen ? nil : kind
-        } label: {
-            HStack(spacing: AppSpacing.xSmall) {
-                Text(selectedText)
-                    .font(AppTypography.interface)
-                    .foregroundStyle(AppColors.textPrimary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                Spacer(minLength: 0)
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundStyle(isOpen ? AppColors.textPrimary : AppColors.textSecondary)
-                    .rotationEffect(.degrees(isOpen ? 180 : 0))
-            }
-            .padding(.horizontal, AppSpacing.small)
-            .frame(height: 28)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(shape.fill(isOpen ? AppColors.workSurface : Color.primary.opacity(0.04)))
-            .overlay(shape.strokeBorder(isOpen ? Color.accentColor : Color.clear, lineWidth: 1))
-            .contentShape(shape)
-        }
-        .buttonStyle(.plain)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .overlay(alignment: .topLeading) {
-            if isOpen {
-                dropdown()
-                    .frame(maxWidth: .infinity)
-                    .offset(y: 32)
-            }
-        }
-    }
-
-    private func overviewDropdownPanel<Content: View>(
-        maxHeight: CGFloat,
-        @ViewBuilder content: () -> Content
-    ) -> some View {
-        let shape = RoundedRectangle(cornerRadius: AppRadius.card + 1, style: .continuous)
-        return ScrollView {
-            LazyVStack(alignment: .leading, spacing: 1) {
-                content()
-            }
-            .padding(4)
-        }
-        .frame(maxHeight: maxHeight)
-        .fixedSize(horizontal: false, vertical: true)
-        .background(
-            shape
-                .fill(AppColors.raisedSurface)
-                .shadow(color: .black.opacity(0.14), radius: 14, x: 0, y: 6)
-        )
-        .overlay(shape.strokeBorder(AppColors.cardStroke, lineWidth: 1))
-        .contentShape(shape)
-        .onTapGesture {}
-    }
-
-    private func overviewDropdownSectionHeader(_ title: LocalizedStringKey) -> some View {
-        Text(title)
-            .font(AppTypography.interfaceCaption2.weight(.semibold))
-            .foregroundStyle(AppColors.textMuted)
-            .padding(.horizontal, AppSpacing.small)
-            .padding(.top, 6)
-            .padding(.bottom, 2)
     }
 
     @ViewBuilder

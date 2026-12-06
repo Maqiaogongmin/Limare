@@ -112,11 +112,7 @@ public final class SpeechCatalogSuggestionsUpdater: @unchecked Sendable {
 
     /// Loads validated pure-display suggestions from in-memory cache (zero disk I/O after first load),
     /// preferring valid cached JSON and always falling back to bundled JSON.
-    public func currentSuggestions(explicitBundleURL: URL? = nil) -> [String: PresetCatalogSuggestions] {
-        if let explicitBundleURL,
-           let parsed = Self.decodeValidatedCatalog(from: explicitBundleURL) {
-            return parsed.suggestions
-        }
+    public func currentSuggestions() -> [String: PresetCatalogSuggestions] {
         if let cached = lock.withLock({ memoryCache }) {
             return cached
         }

@@ -172,16 +172,28 @@ final class ProviderQuotaService {
         "ark.cn-beijing.volces.com", "open.bigmodel.cn"
     ]
 
+    static func consoleURL(for provider: ProviderConfiguration) -> URL? {
+        let trimmedBase = provider.baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let host = URLComponents(string: trimmedBase)?.host?.lowercased()
+        switch host {
+        case "api.deepseek.com": return URL(string: "https://platform.deepseek.com/usage")
+        case "api.moonshot.cn": return URL(string: "https://platform.moonshot.cn/console/account")
+        case "api.moonshot.ai": return URL(string: "https://platform.moonshot.ai/console/account")
+        case "openrouter.ai": return URL(string: "https://openrouter.ai/settings/credits")
+        default:
+            if kind(provider) == .relay { return relayRoot(provider) }
+            return kind(provider) == .codexSubscription ? URL(string: "https://chatgpt.com/codex/cloud/settings/analytics#usage") : nil
+        }
+    }
+
     static func kind(_ provider: ProviderConfiguration) -> Kind? {
         if provider.authenticationSelection.credentialKind == .oauthAccessToken {
-            guard let c = URLComponents(string: provider.baseURL),
-                  c.scheme?.lowercased() == "https",
-                  c.user == nil, c.password == nil,
-                  c.host?.lowercased() == "api.openai.com" else { return nil }
+            guard provider.isOfficialOpenAIEndpoint else { return nil }
             return .codexSubscription
         }
+        let trimmedBase = provider.baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
         guard provider.authenticationSelection.credentialKind == .apiKey,
-              let c = URLComponents(string: provider.baseURL),
+              let c = URLComponents(string: trimmedBase),
               let scheme = c.scheme?.lowercased(), (scheme == "https" || scheme == "http"),
               c.user == nil, c.password == nil, let host = c.host?.lowercased(), !host.isEmpty else { return nil }
         switch host {

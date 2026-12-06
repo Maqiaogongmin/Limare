@@ -144,10 +144,7 @@ final class LiveVoiceSessionStore {
     var isMuted: Bool = false
     var activeProtocol: LiveVoiceProtocol?
     var activeModelName: String?
-    var activeEntryID: String?
     var boundConversationID: UUID?
-    var inputTranscript: String = ""
-    var outputTranscript: String = ""
     var transcriptTurns: [LiveVoiceTranscriptTurn] = []
     var lastTranscriptSpeaker: TranscriptSpeaker?
     var inputAudioLevel: Float = 0
@@ -412,7 +409,7 @@ final class LiveVoiceSessionStore {
                     case .outputAudioDelta(let itemID, let data):
                         receivedAudio = true
                         audioIO.enqueueOutputAudio(data, itemID: itemID)
-                        if session.sessionInfo.protocolKind == .openAIGPTLive {
+                        if !session.sessionInfo.protocolKind.emitsTurnCompleted {
                             gptLiveIdleTask?.cancel()
                             gptLiveIdleTask = Task {
                                 try? await Task.sleep(for: .milliseconds(1200))
@@ -525,8 +522,6 @@ final class LiveVoiceSessionStore {
         sessionStartedAt = nil
         errorMessage = nil
         lastStatusNotice = nil
-        inputTranscript = ""
-        outputTranscript = ""
         transcriptTurns = []
         lastTranscriptSpeaker = nil
         inputAudioLevel = 0
@@ -544,7 +539,6 @@ final class LiveVoiceSessionStore {
         activeAPIKey = apiKey
         activeProtocol = option.protocolKind
         activeModelName = option.resolvedDisplayName
-        activeEntryID = option.entryID
         boundConversationID = conversationID
         boundProjectID = projectID
 
@@ -760,8 +754,8 @@ final class LiveVoiceSessionStore {
         guard !userHungUp, sessionToken == token, activeSession === session else { return }
         teardownTransportAndAudio(cancelEventTask: false)
 
-        // Gemini Live reconnection: only attempt when server gave a valid resumable=true handle.
-        if activeProtocol == .geminiLive,
+        // Session resumption reconnection: only attempt when supported and server gave a valid resumable=true handle.
+        if activeProtocol?.supportsSessionResumption == true,
            canResumeFromLatest,
            let handle = latestValidResumptionHandle, !handle.isEmpty,
            let option = activeOption {
@@ -786,7 +780,6 @@ final class LiveVoiceSessionStore {
             activeProtocol = info.protocolKind
 
         case .inputTranscriptDelta(let delta):
-            inputTranscript = Self.appendBoundedTranscript(inputTranscript, delta: delta)
             pendingGPTLiveInputTranscript = Self.appendBoundedTranscript(pendingGPTLiveInputTranscript, delta: delta, limit: 1200)
             appendTurnDelta(speaker: .user, delta: delta)
             lastTranscriptSpeaker = .user
@@ -794,7 +787,6 @@ final class LiveVoiceSessionStore {
 
         case .outputTranscriptDelta(let delta):
             isAssistantTurnActive = true
-            outputTranscript = Self.appendBoundedTranscript(outputTranscript, delta: delta)
             pendingGPTLiveOutputTranscript = Self.appendBoundedTranscript(pendingGPTLiveOutputTranscript, delta: delta, limit: 800)
             appendTurnDelta(speaker: .assistant, delta: delta)
             lastTranscriptSpeaker = .assistant
@@ -816,7 +808,7 @@ final class LiveVoiceSessionStore {
             let interrupted = activeAudioIO?.interruptPlayback() ?? (itemID: nil, playedMs: 0)
             if activeProtocol?.isRealtimeDialect == true, let itemID = interrupted.itemID {
                 try? await session.send(.cancelActiveResponse)
-                if activeProtocol == .openAIRealtime || activeProtocol == .xAIRealtime {
+                if activeProtocol?.supportsOutputTruncation == true {
                     try? await session.send(
                         .truncateOutputAudio(
                             itemID: itemID,
@@ -837,7 +829,7 @@ final class LiveVoiceSessionStore {
 
         case .goAway(let timeLeft):
             logs.info("LiveVoice", "Received Gemini goAway notice (timeLeft: \(timeLeft ?? "unknown")).")
-            if activeProtocol == .geminiLive,
+            if activeProtocol?.supportsSessionResumption == true,
                canResumeFromLatest,
                let handle = latestValidResumptionHandle, !handle.isEmpty,
                let option = activeOption {
@@ -1203,14 +1195,13 @@ final class LiveVoiceSessionStore {
         let spokenPrompt = "The background task is waiting for your on-screen permission approval for \(approval.toolName). Please briefly let the user know."
 
         Task {
-            switch proto {
-            case .openAIGPTLive:
+            if proto.usesDelegationCommentary {
                 let firstGPTLiveID: String? = trackedDelegations.compactMap { entry in
                     if case .gptLive(let id) = entry.origin { return id }
                     return nil
                 }.first
                 try? await session.send(.sendDelegationCommentary(delegationID: firstGPTLiveID, text: spokenPrompt))
-            case .geminiLive, .openAIRealtime, .xAIRealtime, .qwenOmniRealtime:
+            } else {
                 try? await session.send(.sendText(spokenPrompt))
             }
         }
@@ -1370,7 +1361,6 @@ final class LiveVoiceSessionStore {
         activeAPIKey = nil
         activeProtocol = nil
         activeModelName = nil
-        activeEntryID = nil
         latestValidResumptionHandle = nil
         canResumeFromLatest = false
         pendingGPTLiveInputTranscript = ""
@@ -1380,8 +1370,6 @@ final class LiveVoiceSessionStore {
         trackedDelegations = []
         lastStatusNotice = nil
         errorMessage = nil
-        inputTranscript = ""
-        outputTranscript = ""
         transcriptTurns = []
         lastTranscriptSpeaker = nil
         inputAudioLevel = 0
@@ -1483,7 +1471,7 @@ final class LiveVoiceSessionStore {
         return sections.joined(separator: "\n\n")
     }
 
-    private static func appendBoundedTranscript(_ current: String, delta: String, limit: Int = 2000) -> String {
+    private static func appendBoundedTranscript(_ current: String, delta: String, limit: Int) -> String {
         let updated = current + delta
         if updated.count <= limit { return updated }
         return String(updated.suffix(limit))

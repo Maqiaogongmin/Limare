@@ -119,6 +119,10 @@ final class ConversationRunCoordinator {
     @ObservationIgnored
     private var lastReportedWorkingSetReductionFingerprints: [UUID: String] = [:]
     @ObservationIgnored
+    private var lastReportedCapacityCheckedFingerprints: [UUID: String] = [:]
+    @ObservationIgnored
+    private var reportedMemoryProjectionRuns: Set<UUID> = []
+    @ObservationIgnored
     private var lastCalibrationBaselines: [UUID: ContextCalibrationBaseline] = [:]
     /// Per run: the conversation messages of its latest model request, after compaction and
     /// working-set reduction. What the model has actually been shown.
@@ -242,6 +246,9 @@ final class ConversationRunCoordinator {
         }
     }
 
+    let backgroundShells = BackgroundShellRegistry()
+    @ObservationIgnored
+    private var lastRunModelSources: [UUID: ConversationModelSource] = [:]
     @ObservationIgnored
     weak var computerUseActivation: ComputerUseActivationStore?
     @ObservationIgnored
@@ -319,6 +326,27 @@ final class ConversationRunCoordinator {
         self.toolExecutor.setCanonicalMessageResolver { [weak self] conversationID in
             self?.conversationMessages(for: conversationID)
         }
+        self.toolExecutor.setConversationRecordResolver { [weak self] conversationID in
+            guard let self,
+                  let record = self.conversationStore?.conversations.first(where: { $0.id == conversationID && !$0.isNativeDelegationChild }) else {
+                return nil
+            }
+            return (record, self.contextLifecycle.compactionSummary(for: conversationID))
+        }
+        self.toolExecutor.setBackgroundShells(self.backgroundShells)
+        self.backgroundShells.isConversationActive = { [weak self] conversationID in
+            self?.isActive(conversationID: conversationID) == true
+        }
+        self.backgroundShells.steer = { [weak self] conversationID, message in
+            self?.steer(conversationID: conversationID, message: message) ?? false
+        }
+        self.backgroundShells.deliverNotice = { [weak self] conversationID, message, source in
+            self?.deliverNotice(conversationID: conversationID, message: message, modelSource: source) ?? false
+        }
+        self.backgroundShells.modelSourceForConversation = { [weak self] conversationID in
+            self?.conversationStore?.conversations.first(where: { $0.id == conversationID })?.effectiveModelSource
+                ?? self?.lastRunModelSources[conversationID]
+        }
     }
 
     func setConversationStore(_ store: ConversationStore) {
@@ -328,6 +356,13 @@ final class ConversationRunCoordinator {
         }
         self.toolExecutor.setCanonicalMessageResolver { [weak self] conversationID in
             self?.conversationMessages(for: conversationID)
+        }
+        self.toolExecutor.setConversationRecordResolver { [weak self] conversationID in
+            guard let self,
+                  let record = self.conversationStore?.conversations.first(where: { $0.id == conversationID && !$0.isNativeDelegationChild }) else {
+                return nil
+            }
+            return (record, self.contextLifecycle.compactionSummary(for: conversationID))
         }
     }
 
@@ -916,7 +951,9 @@ final class ConversationRunCoordinator {
         guard let run = activeRuns[conversationID], run.id == runID, (run.status == .running || run.status == .paused) else { return false }
         if pendingFatalPersistenceErrors[runID] != nil { return false }
         var message = message
-        message.sentWhileWorking = true
+        if !message.isSystemNotice {
+            message.sentWhileWorking = true
+        }
         var msgs = conversationMessages(for: conversationID)
         msgs.append(message)
         do {
@@ -1190,7 +1227,11 @@ final class ConversationRunCoordinator {
         if isNativeChild {
             guard let id = subagentRunID, subagentRuns[id]?.childConversationID == conversationID else { return }
         } else if subagentRunID != nil { return }
-        if runStartReason == .userPrompt { subagents?.userRunStarted(conversationID: conversationID) }
+        if runStartReason == .userPrompt {
+            subagents?.userRunStarted(conversationID: conversationID)
+            backgroundShells.userRunStarted(conversationID: conversationID)
+        }
+        lastRunModelSources[conversationID] = modelSource
         let existingMessages = conversationStore?.conversations.first(where: { $0.id == conversationID })?.messages ?? initialMessages
         runMessages[conversationID] = existingMessages
 
@@ -1329,6 +1370,10 @@ final class ConversationRunCoordinator {
         if let binding = subagentRuns[run.id] {
             scopedExecutor.setSubagent(binding, coordinator: subagents)
         }
+        scopedExecutor.setUnattended(isUnattended(runID: run.id))
+        if let projectedFullFiles = runMemorySnapshots[run.id]?.prompt?.projectedFullFiles {
+            scopedExecutor.seedFileReadVersions(projectedFullFiles)
+        }
         scopedExecutor.setChangeRecorder(makeChangeRecorder(conversationID: conversationID, runID: run.id))
         scopedExecutor.setRunAuthorityResolver { [weak self] in
             await MainActor.run { [weak self] in
@@ -1344,6 +1389,7 @@ final class ConversationRunCoordinator {
                 self.runExecutionPolicies.removeValue(forKey: run.id)
                 self.runSkillSnapshots.removeValue(forKey: run.id)
                 self.runMemorySnapshots.removeValue(forKey: run.id)
+                self.reportedMemoryProjectionRuns.remove(run.id)
                 self.runLoadedDeferredTools.removeValue(forKey: run.id)
                 self.runDeferredCandidates.removeValue(forKey: run.id)
                 if self.taskRunIDs[conversationID] == run.id {
@@ -1361,9 +1407,6 @@ final class ConversationRunCoordinator {
                 if self.activeRuns[conversationID]?.id == run.id,
                    self.activeRuns[conversationID]?.status == .running {
                     self.finishRun(conversationID: conversationID, runID: run.id, status: .failed, error: "Run exited before successful finalization.")
-                }
-                if self.activeRuns[conversationID]?.id == run.id {
-                    self.scheduleTitleGeneration(conversationID: conversationID)
                 }
                 if self.subagentRuns.removeValue(forKey: run.id) != nil {
                     let terminal = self.activeRuns[conversationID]
@@ -1538,7 +1581,7 @@ final class ConversationRunCoordinator {
         if !apiKey.isEmpty { secrets.append(apiKey) }
         secrets += provider.extraHeaders.values.filter { !$0.isEmpty }
         // One summary of the whole conversation: a slow model gets time to write it.
-        let config = SemanticCompactorConfiguration(timeoutSeconds: 300, summaryOutputBudget: 4000, maxStages: 1)
+        let config = SemanticCompactorConfiguration(timeoutSeconds: 300, maxStages: 1)
         let compactor = ContextSemanticCompactor(
             config: config,
             transport: DefaultSemanticCompactionTransport(client: client, provider: provider, conversationID: conversationID),
@@ -1673,26 +1716,26 @@ final class ConversationRunCoordinator {
                 }
                 recordModelRejection(error, providerID: provider.id, modelID: modelID)
                 let failureClass = ModelRoutingClassifier.classify(error)
-                let hadMidStreamOutput = conversationMessages(for: conversationID).dropFirst(attemptStartMessageCount).contains {
-                    $0.role == .assistant && (!$0.content.isEmpty || !($0.reasoningContent ?? "").isEmpty || !$0.toolCalls.isEmpty)
-                }
-                let decision = ModelRoutingClassifier.decide(
+                let decision = decidePostAttemptError(
                     failureClass: failureClass,
                     strategy: .limited,
-                    toolExecutionOccurred: candidateToolExecutionOccurred,
+                    conversationID: conversationID,
+                    attemptStartMessageCount: attemptStartMessageCount,
+                    lastCommittedCheckpointMessageCount: lastCommittedCheckpointMessageCount,
+                    candidateToolExecutionOccurred: candidateToolExecutionOccurred,
                     hasCommittedToolCheckpoint: hasCommittedToolCheckpoint,
-                    currentRetryCount: currentRetryCount,
-                    maxRetries: (hasCommittedToolCheckpoint || hadMidStreamOutput) ? 2 : 0
+                    currentRetryCount: currentRetryCount
                 )
                 if case .retryCurrent(let nextAttempt, let delaySeconds, let reason) = decision {
                     recordFailure(conversationID: conversationID, runID: runID, error: error, provider: provider.name, modelID: modelID, recoverable: "true", decision: decision.eventDecision)
                     runtimeEvents.record(conversationID: conversationID, runID: runID, domain: .modelRouting, kind: "model.retrying", severity: .warning, summary: "Retrying the current model", metadata: ["provider": provider.name, "providerID": provider.id.uuidString, "model": modelID, "decision": "retry", "attempt": "\(nextAttempt)"])
-                    var currentMsgs = conversationMessages(for: conversationID)
-                    let rollbackTarget = candidateToolExecutionOccurred ? lastCommittedCheckpointMessageCount : attemptStartMessageCount
-                    if currentMsgs.count > rollbackTarget {
-                        currentMsgs = Array(currentMsgs.prefix(rollbackTarget)) + currentMsgs.dropFirst(rollbackTarget).filter { $0.role == .assistant && $0.state == .failed && ($0.toolCalls.isEmpty || $0.rejectedAssistantTurn != nil) }
-                        updateConversationMessages(conversationID: conversationID, messages: currentMsgs, expectedRunID: runID)
-                    }
+                    rollbackAttemptTailForRetry(
+                        conversationID: conversationID,
+                        runID: runID,
+                        candidateToolExecutionOccurred: candidateToolExecutionOccurred,
+                        lastCommittedCheckpointMessageCount: lastCommittedCheckpointMessageCount,
+                        attemptStartMessageCount: attemptStartMessageCount
+                    )
                     currentRetryCount = nextAttempt
                     logs.info("ConversationRun", "Retrying direct model '\(provider.name) / \(modelID)' (attempt \(nextAttempt)) after \(delaySeconds)s delay: \(reason).")
                     if delaySeconds > 0 {
@@ -1923,17 +1966,15 @@ final class ConversationRunCoordinator {
                 }
                 recordModelRejection(error, providerID: currentCandidate.provider.id, modelID: currentCandidate.modelID)
                 let failureClass = ModelRoutingClassifier.classify(error)
-                let decision = ModelRoutingClassifier.decide(
+                let decision = decidePostAttemptError(
                     failureClass: failureClass,
                     strategy: hasCommittedToolCheckpoint ? .limited : group.fallbackStrategy,
-                    toolExecutionOccurred: candidateToolExecutionOccurred,
+                    conversationID: conversationID,
+                    attemptStartMessageCount: attemptStartMessageCount,
+                    lastCommittedCheckpointMessageCount: lastCommittedCheckpointMessageCount,
+                    candidateToolExecutionOccurred: candidateToolExecutionOccurred,
                     hasCommittedToolCheckpoint: hasCommittedToolCheckpoint,
-                    currentRetryCount: currentRetryCount,
-                    // The client retries a request only until output streams; a connection lost,
-                    // a provider error or a rejected turn after that reaches here. Like Codex's
-                    // stream retries, replay from the durable tool checkpoint; the budget renews
-                    // whenever a later tool outcome commits.
-                    maxRetries: hasCommittedToolCheckpoint ? 2 : 0
+                    currentRetryCount: currentRetryCount
                 )
                 let recoverable: String
                 switch decision {
@@ -1966,12 +2007,13 @@ final class ConversationRunCoordinator {
                 switch decision {
                 case .retryCurrent(let nextAttempt, let delaySeconds, let reason):
                     runtimeEvents.record(conversationID: conversationID, runID: runID, domain: .modelRouting, kind: "model.retrying", severity: .warning, summary: "Retrying the current model", metadata: ["provider": currentCandidate.provider.name, "providerID": currentCandidate.provider.id.uuidString, "model": currentCandidate.modelID, "decision": "retry", "attempt": "\(nextAttempt)"])
-                    var currentMsgs = conversationMessages(for: conversationID)
-                    let rollbackTarget = candidateToolExecutionOccurred ? lastCommittedCheckpointMessageCount : attemptStartMessageCount
-                    if currentMsgs.count > rollbackTarget {
-                        currentMsgs = Array(currentMsgs.prefix(rollbackTarget)) + currentMsgs.dropFirst(rollbackTarget).filter { $0.role == .assistant && $0.state == .failed && ($0.toolCalls.isEmpty || $0.rejectedAssistantTurn != nil) }
-                        updateConversationMessages(conversationID: conversationID, messages: currentMsgs, expectedRunID: runID)
-                    }
+                    rollbackAttemptTailForRetry(
+                        conversationID: conversationID,
+                        runID: runID,
+                        candidateToolExecutionOccurred: candidateToolExecutionOccurred,
+                        lastCommittedCheckpointMessageCount: lastCommittedCheckpointMessageCount,
+                        attemptStartMessageCount: attemptStartMessageCount
+                    )
                     currentRetryCount = nextAttempt
                     logs.info("ModelRouting", "Retrying member '\(currentCandidate.provider.name) / \(currentCandidate.modelID)' (attempt \(nextAttempt)) after \(delaySeconds)s delay: \(reason).")
                     if delaySeconds > 0 {
@@ -2043,6 +2085,47 @@ final class ConversationRunCoordinator {
 
     // MARK: - Core Loop
 
+    private func decidePostAttemptError(
+        failureClass: ModelRoutingFailureClass,
+        strategy: FallbackStrategy,
+        conversationID: UUID,
+        attemptStartMessageCount: Int,
+        lastCommittedCheckpointMessageCount: Int,
+        candidateToolExecutionOccurred: Bool,
+        hasCommittedToolCheckpoint: Bool,
+        currentRetryCount: Int
+    ) -> RoutingDecision {
+        let turnBaseline = candidateToolExecutionOccurred ? lastCommittedCheckpointMessageCount : attemptStartMessageCount
+        let hadMidStreamOutput = conversationMessages(for: conversationID).dropFirst(turnBaseline).contains {
+            $0.role == .assistant && (!$0.content.isEmpty || !($0.reasoningContent ?? "").isEmpty || !$0.toolCalls.isEmpty)
+        }
+        return ModelRoutingClassifier.decide(
+            failureClass: failureClass,
+            strategy: strategy,
+            toolExecutionOccurred: candidateToolExecutionOccurred,
+            hasCommittedToolCheckpoint: hasCommittedToolCheckpoint,
+            currentRetryCount: currentRetryCount,
+            maxRetries: hadMidStreamOutput ? ModelRoutingClassifier.defaultMaxRetries : 0
+        )
+    }
+
+    private func rollbackAttemptTailForRetry(
+        conversationID: UUID,
+        runID: UUID,
+        candidateToolExecutionOccurred: Bool,
+        lastCommittedCheckpointMessageCount: Int,
+        attemptStartMessageCount: Int
+    ) {
+        var currentMsgs = conversationMessages(for: conversationID)
+        let rollbackTarget = candidateToolExecutionOccurred ? lastCommittedCheckpointMessageCount : attemptStartMessageCount
+        if currentMsgs.count > rollbackTarget {
+            currentMsgs = Array(currentMsgs.prefix(rollbackTarget)) + currentMsgs.dropFirst(rollbackTarget).filter {
+                $0.role == .assistant && $0.state == .failed && ($0.toolCalls.isEmpty || $0.rejectedAssistantTurn != nil)
+            }
+            updateConversationMessages(conversationID: conversationID, messages: currentMsgs, expectedRunID: runID)
+        }
+    }
+
     private func runLoop(
         conversationID: UUID,
         runID: UUID,
@@ -2061,7 +2144,8 @@ final class ConversationRunCoordinator {
             messages: conversationMessages(for: conversationID),
             systemPrompt: "",
             fallback: fallbackConversation,
-            wireToolArguments: conversationWireToolArguments[conversationID] ?? [:]
+            wireToolArguments: conversationWireToolArguments[conversationID] ?? [:],
+            userRequestText: { [weak self] msg in self?.requestText(for: msg, in: conversationID) ?? msg.requestText }
         )
 
         let currentPolicy = runExecutionPolicies[runID] ?? .full
@@ -2072,7 +2156,7 @@ final class ConversationRunCoordinator {
         }
 
         let msgs = conversationMessages(for: conversationID)
-        let hasAttachments = msgs.contains(where: { !$0.attachments.isEmpty })
+        let hasAttachments = Self.hasUserAttachments(in: msgs)
         let tools: [ChatToolDefinition]
         if isTextOnly {
             tools = []
@@ -2090,7 +2174,8 @@ final class ConversationRunCoordinator {
         let turnReviewContext = PermissionReviewContext(
             provider: provider,
             apiKey: apiKey,
-            modelID: modelID
+            modelID: modelID,
+            conversationID: conversationID
         )
         let turnReviewer = AutoPermissionReviewer(
             context: turnReviewContext,
@@ -2129,14 +2214,16 @@ final class ConversationRunCoordinator {
                     return []
                 }
                 guard let self else { return [] }
-                // A Native Child's final turn reports without tools.
-                if self.subagentRuns[runID] != nil, self.subagents?.isFinalTurn(runID: runID) == true { return [] }
                 let currentTools = manifestForProviderTurn?.toolDefinitions ?? tools
                 return self.providerWireTools(
                     candidateTools: currentTools,
                     conversationID: conversationID,
                     runID: runID
                 )
+            },
+            disableToolCallsProvider: { [weak self] in
+                guard let self else { return false }
+                return self.subagentRuns[runID] != nil && self.subagents?.isFinalTurn(runID: runID) == true
             },
             configuration: loopConfiguration,
             initialMessages: initialChatRequests,
@@ -2148,7 +2235,7 @@ final class ConversationRunCoordinator {
                     conversationID: conversationID,
                     runID: runID,
                     workspaceURL: scopedWorkspace.url,
-                    conversationHasAttachments: currentMessages.contains(where: { !$0.attachments.isEmpty }),
+                    conversationHasAttachments: Self.hasUserAttachments(in: currentMessages),
                     modelID: modelID,
                     options: options,
                     toolHookContributions: toolHookContribs
@@ -2253,7 +2340,15 @@ final class ConversationRunCoordinator {
                                 break
                             }
                         }
-                        self.runtimeEvents.record(conversationID: conversationID, runID: runID, domain: .context, kind: "context.capacityChecked", summary: "Managing long conversation", metadata: self.contextMetadata(working.budget, modelID: modelID))
+                        let capacityFp = "\(modelID)|\(working.budget.contextWindow ?? -1)|\(working.budget.effectiveInputBudget ?? -1)|\(working.didReduceWorkingSetThisCall)|\(working.didCompactThisCall)"
+                        if self.lastReportedCapacityCheckedFingerprints[runID] != capacityFp {
+                            self.lastReportedCapacityCheckedFingerprints[runID] = capacityFp
+                            var capacityMetadata = self.contextMetadata(working.budget, modelID: modelID)
+                            if let report = working.reductionReport {
+                                capacityMetadata["estimatedBefore"] = "\(report.beforeTokens)"
+                            }
+                            self.runtimeEvents.record(conversationID: conversationID, runID: runID, domain: .context, kind: "context.capacityChecked", summary: "Managing long conversation", metadata: capacityMetadata)
+                        }
                         if working.didReduceWorkingSetThisCall, let report = working.reductionReport {
                             let fp = report.fingerprint ?? "\(report.beforeTokens)-\(report.afterTokens)"
                             let previousFp = self.lastReportedWorkingSetReductionFingerprints[runID]
@@ -2285,7 +2380,8 @@ final class ConversationRunCoordinator {
                             messages: working.messages,
                             systemPrompt: systemPrompt,
                             fallback: fallbackConversation,
-                            wireToolArguments: self.conversationWireToolArguments[conversationID] ?? [:]
+                            wireToolArguments: self.conversationWireToolArguments[conversationID] ?? [:],
+                            userRequestText: { [weak self] msg in self?.requestText(for: msg, in: conversationID) ?? msg.requestText }
                         )
                         return AgentLoopEngine.WorkingContext(messages: baseHistory,
                                                               outputRoom: EffectiveContextLimits.outputRoom(for: working.budget))
@@ -2367,180 +2463,35 @@ final class ConversationRunCoordinator {
                 guard let self, let scopedExecutor else {
                     return ToolExecutionOutcome(content: "{}", isError: true, approvalState: .notRequired, durationMilliseconds: 0)
                 }
-                if let pendingError = self.pendingFatalPersistenceErrors[runID] {
-                    return ToolExecutionOutcome(content: "Persistence failure: \(pendingError.localizedDescription)", isError: true, approvalState: .notRequired, durationMilliseconds: 0)
+                return await self.executeCoordinatorToolBatch(
+                    [call],
+                    conversationID: conversationID,
+                    runID: runID,
+                    scopedExecutor: scopedExecutor,
+                    turnReviewer: turnReviewer,
+                    observer: observer,
+                    workspaceURL: scopedWorkspace.url,
+                    fallbackTools: tools,
+                    manifest: manifestForProviderTurn,
+                    onToolOutcomeCommitted: onToolOutcomeCommitted
+                )[0]
+            },
+            toolBatchExecutor: { [weak self, weak scopedExecutor] batch in
+                guard let self, let scopedExecutor else {
+                    return batch.map { _ in ToolExecutionOutcome(content: "{}", isError: true, approvalState: .notRequired, durationMilliseconds: 0) }
                 }
-                var assistantID = observer.currentAssistantID
-                var recordID = observer.recordID(for: call.id)
-                if let seam = self.onBeforeToolDispatchTraceabilitySeam {
-                    seam(call, &assistantID, &recordID)
-                }
-                guard let resolvedAssistantID = assistantID,
-                      let resolvedRecordID = recordID else {
-                    self.logs.error("ConversationRun", "Fatal: Tool Call '\(call.function.name)' (\(call.id)) missing correlation/provenance record in observer before execution. Failing closed.")
-                    self.runtimeEvents.record(
-                        conversationID: conversationID,
-                        runID: runID,
-                        domain: .tool,
-                        kind: "tool.provenanceMissing",
-                        severity: .error,
-                        summary: "Tool execution blocked due to missing provenance record",
-                        metadata: ["tool": call.function.name, "toolCallID": call.id]
-                    )
-                    let provenanceError = RuntimePersistenceError.writeFailed("Missing tool call provenance record for '\(call.function.name)' (\(call.id))")
-                    self.pendingFatalPersistenceErrors[runID] = provenanceError
-                    return ToolExecutionOutcome(
-                        content: "Fatal traceability error: Missing tool call provenance record",
-                        isError: true,
-                        approvalState: .notRequired,
-                        durationMilliseconds: 0
-                    )
-                }
-                guard self.hasMutationAuthority(conversationID: conversationID, runID: runID) else {
-                    return ToolExecutionOutcome(content: "Execution cancelled", isError: true, approvalState: .notRequired, durationMilliseconds: 0)
-                }
-                self.conversationWireToolArguments[conversationID, default: [:]][call.id] = call.function.arguments
-                // Subagent policy: new delegated work is admitted only when the provider turn that
-                // issued this call advertised delegate_task. A call issued under an advertising turn
-                // is honoured even if the user turned Subagent off afterwards.
-                let delegationNotOffered = Self.isDelegationAdmission(call)
-                    && !(manifestForProviderTurn?.toolDefinitions ?? tools).contains(where: { $0.function.name == "delegate_task" })
-                // A made-up name is answered with the offered names (the AI SDK's NoSuchToolError,
-                // which opencode returns to the model). A real tool this turn did not offer still
-                // goes to the executor, which says why it is unavailable.
-                let offeredNames = Set((manifestForProviderTurn?.toolDefinitions ?? tools).map(\.function.name))
-                let notOffered = !offeredNames.contains(call.function.name) && !ToolExecutor.recognizes(call.function.name)
-
-                // KERNEL-I15 Pre-Tool Dispatch Traceability Gate:
-                // Durably commit tool call record BEFORE executing any tool side effects.
-                var preToolMsgs = self.conversationMessages(for: conversationID)
-                if let msgIndex = preToolMsgs.firstIndex(where: { $0.id == resolvedAssistantID }),
-                   let recordIndex = preToolMsgs[msgIndex].toolCalls.firstIndex(where: { $0.id == resolvedRecordID }) {
-                    preToolMsgs[msgIndex].toolCalls[recordIndex].state = .running
-                    preToolMsgs[msgIndex].toolCalls[recordIndex].input = ChatStore.sanitizedToolInput(call)
-                    do {
-                        try self.mutationSink?.commitDurableMessages(id: conversationID, messages: preToolMsgs)
-                        self.runMessages[conversationID] = preToolMsgs
-                        self.publish(.messagesChanged(conversationID: conversationID))
-                    } catch {
-                        self.logs.error("ConversationRun", "Pre-tool dispatch persistence failed for tool '\(call.function.name)' (\(call.id)): \(error.localizedDescription)")
-                        let persistenceError = RuntimePersistenceError.preToolDispatchFailed(
-                            toolName: call.function.name,
-                            callID: call.id,
-                            underlyingError: error.localizedDescription
-                        )
-                        self.pendingFatalPersistenceErrors[runID] = persistenceError
-                        // CRITICAL: DO NOT execute tool if pre-tool durability fails!
-                        return ToolExecutionOutcome(
-                            content: "Pre-tool dispatch persistence failed",
-                            isError: true,
-                            approvalState: .notRequired,
-                            durationMilliseconds: 0
-                        )
-                    }
-                }
-
-                observer.onToolExecutionStartedHandler()
-                self.runtimeEvents.record(conversationID: conversationID, runID: runID, domain: .tool, kind: "tool.started", summary: self.friendlyToolName(call.function.name), metadata: ["tool": call.function.name, "toolCallID": call.id])
-                if let barrier = self.toolExecutionBarrier {
-                    await barrier(call)
-                }
-                let outcome: ToolExecutionOutcome
-                var attachedInstructions = false
-                var hookContextSuffix: String?
-                if delegationNotOffered {
-                    self.runtimeEvents.record(conversationID: conversationID, runID: runID, domain: .tool,
-                        kind: "delegation.admissionNotOffered", severity: .warning,
-                        summary: "New delegated work was not offered to this turn",
-                        metadata: ["tool": call.function.name, "toolCallID": call.id])
-                    outcome = ToolExecutionOutcome(content: "delegation.disabledForConversation: Subagent is disabled for this conversation, so new delegated work (delegate_task or delegation_control continue) was not offered to this turn. Nothing was executed; handle the task directly.", isError: true, approvalState: .notRequired, durationMilliseconds: 0)
-                } else if notOffered {
-                    let deferredNames = Set((self.runDeferredCandidates[runID] ?? []).map(\.function.name))
-                    outcome = ToolExecutionOutcome(
-                        content: Self.unavailableToolErrorMessage(
-                            calledName: call.function.name,
-                            offeredNames: offeredNames,
-                            deferredNames: deferredNames
-                        ),
-                        isError: true,
-                        approvalState: .notRequired,
-                        durationMilliseconds: 0
-                    )
-                } else if call.function.name == "tool_search" {
-                    outcome = self.runToolSearch(call, runID: runID)
-                } else {
-                    if !offeredNames.contains(call.function.name), offeredNames.contains("tool_search") {
-                        let deferredNames = Set((self.runDeferredCandidates[runID] ?? []).map(\.function.name))
-                        if deferredNames.contains(call.function.name) {
-                            self.runLoadedDeferredTools[runID, default: []].insert(call.function.name)
-                        }
-                    }
-                    let executed = await scopedExecutor.execute(call, reviewer: turnReviewer) { [weak self] update in
-                        guard let self, self.hasMutationAuthority(conversationID: conversationID, runID: runID) else { return }
-                        self.handleToolRecordUpdate(conversationID: conversationID, runID: runID, messageID: resolvedAssistantID, recordID: resolvedRecordID, update: update)
-                        self.recordToolUpdate(conversationID: conversationID, runID: runID, call: call, update: update)
-                    }
-                    outcome = call.function.name == "file_read" && !executed.isError
-                        ? self.attachingNearbyInstructions(executed, call: call, conversationID: conversationID,
-                                                           workspaceURL: scopedWorkspace.url)
-                        : executed
-                    attachedInstructions = outcome.content != executed.content
-                    if let start = executed.content.range(of: "\n\n<system-reminder>\n", options: .backwards) {
-                        hookContextSuffix = String(executed.content[start.lowerBound...])
-                    }
-                }
-                // Post-await revalidation: ensure run still owns mutation authority before committing outcome
-                guard self.hasMutationAuthority(conversationID: conversationID, runID: runID) else {
-                    self.runtimeEvents.record(conversationID: conversationID, runID: runID, domain: .tool, kind: "tool.postAwaitAuthorityCheckFailed", severity: .warning, summary: "Post-await tool result rejected because run authority was revoked", metadata: ["tool": call.function.name, "toolCallID": call.id])
-                    self.onPostAwaitAuthorityCheckFailed?(conversationID, runID, call)
-                    return outcome
-                }
-
-                var toolMetadata = ["tool": call.function.name, "toolCallID": call.id, "durationMilliseconds": "\(outcome.durationMilliseconds)", "approvalState": outcome.approvalState.rawValue]
-                if case .browserAction(let dispatched, let disposition, let reason) = outcome.mechanicalTerminalFact {
-                    toolMetadata["disposition"] = disposition.rawValue
-                    toolMetadata["dispatched"] = "\(dispatched)"
-                    toolMetadata["reason"] = reason
-                }
-                self.runtimeEvents.record(conversationID: conversationID, runID: runID, domain: .tool, kind: outcome.isError ? "tool.failed" : "tool.completed", severity: outcome.isError ? .error : .info, summary: outcome.isError ? "\(self.friendlyToolName(call.function.name)) failed" : self.friendlyToolName(call.function.name), metadata: toolMetadata)
-
-                // KERNEL-I15 & I11 Tool Outcome Durability Gate:
-                var postToolMsgs = self.conversationMessages(for: conversationID)
-                if let msgIndex = postToolMsgs.firstIndex(where: { $0.id == resolvedAssistantID }),
-                   let recordIndex = postToolMsgs[msgIndex].toolCalls.firstIndex(where: { $0.id == resolvedRecordID }) {
-                    postToolMsgs[msgIndex].toolCalls[recordIndex].applyFinalOutcome(outcome)
-                    if attachedInstructions {
-                        // The streamed update already filled the record; it shows what the model read.
-                        postToolMsgs[msgIndex].toolCalls[recordIndex].output = outcome.content
-                        postToolMsgs[msgIndex].toolCalls[recordIndex].resultParts = outcome.resultParts
-                    } else if let hookContextSuffix {
-                        // Preserve the tool's terminal output; append only the hook's model context.
-                        postToolMsgs[msgIndex].toolCalls[recordIndex].output += hookContextSuffix
-                        postToolMsgs[msgIndex].toolCalls[recordIndex].resultParts = outcome.resultParts
-                    }
-                    postToolMsgs[msgIndex].toolCalls[recordIndex].owningRunID = runID
-                    if !outcome.attachments.isEmpty {
-                        postToolMsgs[msgIndex].attachments.append(contentsOf: outcome.attachments)
-                    }
-
-                    do {
-                        try self.mutationSink?.commitDurableMessages(id: conversationID, messages: postToolMsgs)
-                        self.runMessages[conversationID] = postToolMsgs
-                        self.handleToolOutcome(conversationID: conversationID, runID: runID, messageID: resolvedAssistantID, recordID: resolvedRecordID, outcome: outcome)
-                        onToolOutcomeCommitted?(postToolMsgs.count)
-                    } catch {
-                        self.logs.error("ConversationRun", "Tool outcome persistence failed for tool '\(call.function.name)' (\(call.id)): \(error.localizedDescription)")
-                        let persistenceError = RuntimePersistenceError.toolOutcomeCommitFailed(
-                            toolName: call.function.name,
-                            callID: call.id,
-                            underlyingError: error.localizedDescription
-                        )
-                        self.pendingFatalPersistenceErrors[runID] = persistenceError
-                        // Do not update durable store with outcome; pre-tool dispatch record remains intact on disk
-                        return outcome
-                    }
-                }
-                return outcome
+                return await self.executeCoordinatorToolBatch(
+                    batch,
+                    conversationID: conversationID,
+                    runID: runID,
+                    scopedExecutor: scopedExecutor,
+                    turnReviewer: turnReviewer,
+                    observer: observer,
+                    workspaceURL: scopedWorkspace.url,
+                    fallbackTools: tools,
+                    manifest: manifestForProviderTurn,
+                    onToolOutcomeCommitted: onToolOutcomeCommitted
+                )
             },
             observer: observer
         ) } catch {
@@ -2566,10 +2517,378 @@ final class ConversationRunCoordinator {
 
     // MARK: - State Mutations & Helpers
 
+    private func executeCoordinatorToolBatch(
+        _ batch: [ProviderToolCall],
+        conversationID: UUID,
+        runID: UUID,
+        scopedExecutor: ToolExecutor,
+        turnReviewer: AutoPermissionReviewer,
+        observer: CoordinatorLoopObserver,
+        workspaceURL: URL?,
+        fallbackTools: [ChatToolDefinition],
+        manifest: RuntimeCapabilityManifest?,
+        onToolOutcomeCommitted: (@MainActor (Int) -> Void)?
+    ) async -> [ToolExecutionOutcome] {
+        guard !batch.isEmpty else { return [] }
+        if let pendingError = pendingFatalPersistenceErrors[runID] {
+            return batch.map { _ in
+                ToolExecutionOutcome(
+                    content: "Persistence failure: \(pendingError.localizedDescription)",
+                    isError: true,
+                    approvalState: .notRequired,
+                    durationMilliseconds: 0
+                )
+            }
+        }
+
+        var resolvedTargets: [(call: ProviderToolCall, assistantID: UUID, recordID: UUID)] = []
+        resolvedTargets.reserveCapacity(batch.count)
+        for call in batch {
+            var assistantID = observer.currentAssistantID
+            var recordID = observer.recordID(for: call.id)
+            if let seam = onBeforeToolDispatchTraceabilitySeam {
+                seam(call, &assistantID, &recordID)
+            }
+            guard let resolvedAssistantID = assistantID,
+                  let resolvedRecordID = recordID else {
+                logs.error("ConversationRun", "Fatal: Tool Call '\(call.function.name)' (\(call.id)) missing correlation/provenance record in observer before execution. Failing closed.")
+                runtimeEvents.record(
+                    conversationID: conversationID,
+                    runID: runID,
+                    domain: .tool,
+                    kind: "tool.provenanceMissing",
+                    severity: .error,
+                    summary: "Tool execution blocked due to missing provenance record",
+                    metadata: ["tool": call.function.name, "toolCallID": call.id]
+                )
+                let provenanceError = RuntimePersistenceError.writeFailed("Missing tool call provenance record for '\(call.function.name)' (\(call.id))")
+                pendingFatalPersistenceErrors[runID] = provenanceError
+                return batch.map { _ in
+                    ToolExecutionOutcome(
+                        content: "Fatal traceability error: Missing tool call provenance record",
+                        isError: true,
+                        approvalState: .notRequired,
+                        durationMilliseconds: 0
+                    )
+                }
+            }
+            resolvedTargets.append((call: call, assistantID: resolvedAssistantID, recordID: resolvedRecordID))
+        }
+
+        guard hasMutationAuthority(conversationID: conversationID, runID: runID) else {
+            return batch.map { _ in
+                ToolExecutionOutcome(content: "Execution cancelled", isError: true, approvalState: .notRequired, durationMilliseconds: 0)
+            }
+        }
+
+        let advertisedDefs = manifest?.toolDefinitions ?? fallbackTools
+        let offeredNames = Set(advertisedDefs.map(\.function.name))
+        let advertisesDelegation = advertisedDefs.contains(where: { $0.function.name == "delegate_task" })
+
+        for item in resolvedTargets {
+            conversationWireToolArguments[conversationID, default: [:]][item.call.id] = item.call.function.arguments
+        }
+
+        // KERNEL-I15 Pre-Tool Dispatch Traceability Gate (merged write across batch):
+        // Durably commit all tool call records in the batch BEFORE executing any tool side effects.
+        var preToolMsgs = conversationMessages(for: conversationID)
+        var didMutatePreToolMsgs = false
+        for item in resolvedTargets {
+            if let msgIndex = preToolMsgs.firstIndex(where: { $0.id == item.assistantID }),
+               let recordIndex = preToolMsgs[msgIndex].toolCalls.firstIndex(where: { $0.id == item.recordID }) {
+                preToolMsgs[msgIndex].toolCalls[recordIndex].state = .running
+                preToolMsgs[msgIndex].toolCalls[recordIndex].input = ChatStore.sanitizedToolInput(item.call)
+                didMutatePreToolMsgs = true
+            }
+        }
+        if didMutatePreToolMsgs {
+            do {
+                try mutationSink?.commitDurableMessages(id: conversationID, messages: preToolMsgs)
+                runMessages[conversationID] = preToolMsgs
+                publish(.messagesChanged(conversationID: conversationID))
+            } catch {
+                let firstCall = resolvedTargets[0].call
+                logs.error("ConversationRun", "Pre-tool dispatch persistence failed for tool '\(firstCall.function.name)' (\(firstCall.id)): \(error.localizedDescription)")
+                let persistenceError = RuntimePersistenceError.preToolDispatchFailed(
+                    toolName: firstCall.function.name,
+                    callID: firstCall.id,
+                    underlyingError: error.localizedDescription
+                )
+                pendingFatalPersistenceErrors[runID] = persistenceError
+                // CRITICAL: DO NOT execute any tool if pre-tool durability fails!
+                return batch.map { _ in
+                    ToolExecutionOutcome(
+                        content: "Pre-tool dispatch persistence failed",
+                        isError: true,
+                        approvalState: .notRequired,
+                        durationMilliseconds: 0
+                    )
+                }
+            }
+        }
+
+        for item in resolvedTargets {
+            observer.onToolExecutionStartedHandler()
+            runtimeEvents.record(
+                conversationID: conversationID,
+                runID: runID,
+                domain: .tool,
+                kind: "tool.started",
+                summary: friendlyToolName(item.call.function.name),
+                metadata: ["tool": item.call.function.name, "toolCallID": item.call.id]
+            )
+            if let barrier = toolExecutionBarrier {
+                await barrier(item.call)
+            }
+        }
+
+        let executedOutcomes: [ToolExecutionOutcome]
+        if resolvedTargets.count == 1 {
+            let single = resolvedTargets[0]
+            executedOutcomes = [await executeSingleCoordinatorToolItem(
+                call: single.call,
+                assistantID: single.assistantID,
+                recordID: single.recordID,
+                conversationID: conversationID,
+                runID: runID,
+                scopedExecutor: scopedExecutor,
+                turnReviewer: turnReviewer,
+                offeredNames: offeredNames,
+                advertisesDelegation: advertisesDelegation
+            )]
+        } else {
+            executedOutcomes = await withTaskGroup(of: (Int, ToolExecutionOutcome).self, returning: [ToolExecutionOutcome].self) { group in
+                for (index, item) in resolvedTargets.enumerated() {
+                    let call = item.call
+                    let assistantID = item.assistantID
+                    let recordID = item.recordID
+                    group.addTask {
+                        let outcome = await self.executeSingleCoordinatorToolItem(
+                            call: call,
+                            assistantID: assistantID,
+                            recordID: recordID,
+                            conversationID: conversationID,
+                            runID: runID,
+                            scopedExecutor: scopedExecutor,
+                            turnReviewer: turnReviewer,
+                            offeredNames: offeredNames,
+                            advertisesDelegation: advertisesDelegation
+                        )
+                        return (index, outcome)
+                    }
+                }
+                var collected: [(Int, ToolExecutionOutcome)] = []
+                collected.reserveCapacity(resolvedTargets.count)
+                for await pair in group {
+                    collected.append(pair)
+                }
+                return collected.sorted { $0.0 < $1.0 }.map(\.1)
+            }
+        }
+
+        // Post-await revalidation: ensure run still owns mutation authority before committing outcomes.
+        guard hasMutationAuthority(conversationID: conversationID, runID: runID) else {
+            for item in resolvedTargets {
+                runtimeEvents.record(
+                    conversationID: conversationID,
+                    runID: runID,
+                    domain: .tool,
+                    kind: "tool.postAwaitAuthorityCheckFailed",
+                    severity: .warning,
+                    summary: "Post-await tool result rejected because run authority was revoked",
+                    metadata: ["tool": item.call.function.name, "toolCallID": item.call.id]
+                )
+                onPostAwaitAuthorityCheckFailed?(conversationID, runID, item.call)
+            }
+            return executedOutcomes
+        }
+
+        var batchAttachedInstructionContents: Set<String> = []
+        var finalOutcomes: [ToolExecutionOutcome] = []
+        finalOutcomes.reserveCapacity(resolvedTargets.count)
+        var postToolMsgs = conversationMessages(for: conversationID)
+        var updatedRecords: [(assistantID: UUID, recordID: UUID, outcome: ToolExecutionOutcome)] = []
+        var supersededSteerMessageIDs: Set<UUID> = []
+
+        for (index, item) in resolvedTargets.enumerated() {
+            let executed = executedOutcomes[index]
+            let outcome: ToolExecutionOutcome
+            var hookContextSuffix: String?
+            if item.call.function.name == "file_read" && !executed.isError {
+                let attached = attachingNearbyInstructionsWithTracking(
+                    executed,
+                    call: item.call,
+                    conversationID: conversationID,
+                    workspaceURL: workspaceURL,
+                    excludingContents: batchAttachedInstructionContents
+                )
+                outcome = attached.outcome
+                batchAttachedInstructionContents.formUnion(attached.newlyAttachedContents)
+            } else {
+                outcome = executed
+            }
+            let attachedInstructions = outcome.content != executed.content
+            if let start = executed.content.range(of: "\n\n<system-reminder>\n", options: .backwards) {
+                hookContextSuffix = String(executed.content[start.lowerBound...])
+            }
+
+            var toolMetadata = [
+                "tool": item.call.function.name,
+                "toolCallID": item.call.id,
+                "durationMilliseconds": "\(outcome.durationMilliseconds)",
+                "approvalState": outcome.approvalState.rawValue
+            ]
+            if case .browserAction(let dispatched, let disposition, let reason) = outcome.mechanicalTerminalFact {
+                toolMetadata["disposition"] = disposition.rawValue
+                toolMetadata["dispatched"] = "\(dispatched)"
+                toolMetadata["reason"] = reason
+            }
+            runtimeEvents.record(
+                conversationID: conversationID,
+                runID: runID,
+                domain: .tool,
+                kind: outcome.isError ? "tool.failed" : "tool.completed",
+                severity: outcome.isError ? .error : .info,
+                summary: outcome.isError ? String(localized: "Tool call failed: \(item.call.function.name)") : friendlyToolName(item.call.function.name),
+                metadata: toolMetadata
+            )
+
+            // KERNEL-I15 & I11 Tool Outcome Durability Gate (batched commit):
+            if let msgIndex = postToolMsgs.firstIndex(where: { $0.id == item.assistantID }),
+               let recordIndex = postToolMsgs[msgIndex].toolCalls.firstIndex(where: { $0.id == item.recordID }) {
+                postToolMsgs[msgIndex].toolCalls[recordIndex].applyFinalOutcome(outcome)
+                if attachedInstructions {
+                    postToolMsgs[msgIndex].toolCalls[recordIndex].output = outcome.content
+                    postToolMsgs[msgIndex].toolCalls[recordIndex].resultParts = outcome.resultParts
+                } else if let hookContextSuffix {
+                    postToolMsgs[msgIndex].toolCalls[recordIndex].output += hookContextSuffix
+                    postToolMsgs[msgIndex].toolCalls[recordIndex].resultParts = outcome.resultParts
+                }
+                postToolMsgs[msgIndex].toolCalls[recordIndex].resultParts = ToolCallRecord.deduplicatedResultParts(
+                    postToolMsgs[msgIndex].toolCalls[recordIndex].resultParts,
+                    matchingOutput: postToolMsgs[msgIndex].toolCalls[recordIndex].output
+                )
+                postToolMsgs[msgIndex].toolCalls[recordIndex].owningRunID = runID
+                if !outcome.attachments.isEmpty {
+                    postToolMsgs[msgIndex].attachments.append(contentsOf: outcome.attachments)
+                }
+                updatedRecords.append((assistantID: item.assistantID, recordID: item.recordID, outcome: outcome))
+            }
+            if item.call.function.name == "shell_task",
+               !outcome.isError,
+               let args = try? JSONDecoder().decode(ShellTaskArguments.self, from: Data(item.call.function.arguments.utf8)),
+               args.action.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "wait",
+               let taskID = args.taskID?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !taskID.isEmpty,
+               let noticeID = backgroundShells.takeSupersededNoticeMessageID(conversationID: conversationID, taskID: taskID),
+               steeringInputs[conversationID]?.contains(where: { $0.runID == runID && $0.message.id == noticeID }) == true {
+                supersededSteerMessageIDs.insert(noticeID)
+                postToolMsgs.removeAll { $0.id == noticeID }
+            }
+            finalOutcomes.append(outcome)
+        }
+
+        if !updatedRecords.isEmpty {
+            do {
+                try mutationSink?.commitDurableMessages(id: conversationID, messages: postToolMsgs)
+                runMessages[conversationID] = postToolMsgs
+                if !supersededSteerMessageIDs.isEmpty {
+                    steeringInputs[conversationID]?.removeAll {
+                        $0.runID == runID && supersededSteerMessageIDs.contains($0.message.id)
+                    }
+                    publish(.messagesChanged(conversationID: conversationID))
+                }
+                for updated in updatedRecords {
+                    handleToolOutcome(
+                        conversationID: conversationID,
+                        runID: runID,
+                        messageID: updated.assistantID,
+                        recordID: updated.recordID,
+                        outcome: updated.outcome
+                    )
+                }
+                onToolOutcomeCommitted?(postToolMsgs.count)
+            } catch {
+                let firstCall = resolvedTargets[0].call
+                logs.error("ConversationRun", "Tool outcome persistence failed for tool '\(firstCall.function.name)' (\(firstCall.id)): \(error.localizedDescription)")
+                let persistenceError = RuntimePersistenceError.toolOutcomeCommitFailed(
+                    toolName: firstCall.function.name,
+                    callID: firstCall.id,
+                    underlyingError: error.localizedDescription
+                )
+                pendingFatalPersistenceErrors[runID] = persistenceError
+                // Do not update durable store with outcome; pre-tool dispatch record remains intact on disk
+                return finalOutcomes
+            }
+        }
+        return finalOutcomes
+    }
+
+    private func executeSingleCoordinatorToolItem(
+        call: ProviderToolCall,
+        assistantID: UUID,
+        recordID: UUID,
+        conversationID: UUID,
+        runID: UUID,
+        scopedExecutor: ToolExecutor,
+        turnReviewer: AutoPermissionReviewer,
+        offeredNames: Set<String>,
+        advertisesDelegation: Bool
+    ) async -> ToolExecutionOutcome {
+        let delegationNotOffered = Self.isDelegationAdmission(call) && !advertisesDelegation
+        let notOffered = !offeredNames.contains(call.function.name) && !ToolExecutor.recognizes(call.function.name)
+        if delegationNotOffered {
+            runtimeEvents.record(
+                conversationID: conversationID,
+                runID: runID,
+                domain: .tool,
+                kind: "delegation.admissionNotOffered",
+                severity: .warning,
+                summary: "New delegated work was not offered to this turn",
+                metadata: ["tool": call.function.name, "toolCallID": call.id]
+            )
+            return ToolExecutionOutcome(
+                content: "delegation.disabledForConversation: Subagent is disabled for this conversation, so new delegated work (delegate_task or delegation_control continue) was not offered to this turn. Nothing was executed; handle the task directly.",
+                isError: true,
+                approvalState: .notRequired,
+                durationMilliseconds: 0
+            )
+        }
+        if notOffered {
+            let deferredNames = Set((runDeferredCandidates[runID] ?? []).map(\.function.name))
+            return ToolExecutionOutcome(
+                content: Self.unavailableToolErrorMessage(
+                    calledName: call.function.name,
+                    offeredNames: offeredNames,
+                    deferredNames: deferredNames
+                ),
+                isError: true,
+                approvalState: .notRequired,
+                durationMilliseconds: 0
+            )
+        }
+        if call.function.name == "tool_search" {
+            return runToolSearch(call, runID: runID)
+        }
+        if !offeredNames.contains(call.function.name), offeredNames.contains("tool_search") {
+            let deferredNames = Set((runDeferredCandidates[runID] ?? []).map(\.function.name))
+            if deferredNames.contains(call.function.name) {
+                runLoadedDeferredTools[runID, default: []].insert(call.function.name)
+            }
+        }
+        return await scopedExecutor.execute(call, reviewer: turnReviewer) { [weak self] update in
+            guard let self, self.hasMutationAuthority(conversationID: conversationID, runID: runID) else { return }
+            self.handleToolRecordUpdate(conversationID: conversationID, runID: runID, messageID: assistantID, recordID: recordID, update: update)
+            self.recordToolUpdate(conversationID: conversationID, runID: runID, call: call, update: update)
+        }
+    }
+
     private func friendlyToolName(_ identifier: String) -> String {
         switch identifier {
         case "shell_execute": return String(localized: "Ran command")
+        case "shell_task": return String(localized: "Managed background shell")
         case "file_read": return String(localized: "Read file")
+        case "conversation_read": return String(localized: "Read conversation")
         case "file_list", "file_search": return String(localized: "Searched project")
         case "browser_use": return String(localized: "Browsed web")
         default: return identifier.hasPrefix("mcp_") ? "Used MCP tool" : "Used tool"
@@ -2897,6 +3216,8 @@ final class ConversationRunCoordinator {
         }
         pendingFatalPersistenceErrors.removeValue(forKey: current.id)
         lastReportedWorkingSetReductionFingerprints.removeValue(forKey: current.id)
+        lastReportedCapacityCheckedFingerprints.removeValue(forKey: current.id)
+        reportedMemoryProjectionRuns.remove(current.id)
         lastCalibrationBaselines.removeValue(forKey: current.id)
         lastRequestContexts.removeValue(forKey: current.id)
         runProtectionHints.removeValue(forKey: current.id)
@@ -2908,6 +3229,7 @@ final class ConversationRunCoordinator {
             Task { await engine.finishRun(conversationID: conversationID, runID: current.id) }
         }
         computerUseActivation?.onRunFinished(conversationID: conversationID, status: effectiveStatus)
+        scheduleTitleGeneration(conversationID: conversationID)
 
         if effectiveStatus == .completed {
             if hadPauseRequest && (queuedInputs[conversationID]?.count ?? 0) > 0 {
@@ -2921,6 +3243,7 @@ final class ConversationRunCoordinator {
             }
         }
         subagents?.parentRunFinished(conversationID: conversationID, completed: effectiveStatus == .completed)
+        backgroundShells.runFinished(conversationID: conversationID, completed: effectiveStatus == .completed)
     }
 
     func conversationMessages(for conversationID: UUID) -> [ChatMessage] {
@@ -3024,7 +3347,7 @@ final class ConversationRunCoordinator {
             if input.message.isUserPrompt {
                 runOwnerMessageIDs[runID] = input.message.id
             }
-            let content = input.message.requestText
+            let content = requestText(for: input.message, in: conversationID)
             if input.message.attachments.isEmpty {
                 accepted.append(ChatRequestMessage(role: "user", content: content))
             } else {
@@ -3381,10 +3704,10 @@ final class ConversationRunCoordinator {
         }
     }
 
-    private func scheduleTitleGeneration(conversationID: UUID) {
+    func scheduleTitleGeneration(conversationID: UUID) {
         guard conversationStore?.conversations.first(where: { $0.id == conversationID })?.isNativeDelegationChild != true else { return }
-        guard beginTitleGenerationIfNeeded(conversationID),
-              let store = conversationStore,
+        guard beginTitleGenerationIfNeeded(conversationID) else { return }
+        guard let store = conversationStore,
               let generator = titleGenerator,
               let record = store.conversations.first(where: { $0.id == conversationID }),
               ConversationTitleGenerator.shouldGenerateTitle(for: record) else {
@@ -3416,7 +3739,7 @@ final class ConversationRunCoordinator {
             conversationID: conversationID,
             runID: runID,
             workspaceURL: workspaceURL,
-            conversationHasAttachments: conversationMessages(for: conversationID).contains(where: { !$0.attachments.isEmpty }),
+            conversationHasAttachments: Self.hasUserAttachments(in: conversationMessages(for: conversationID)),
             modelID: "",
             options: ChatInferenceOptions(),
             toolHookContributions: toolHookContributions
@@ -3445,18 +3768,12 @@ final class ConversationRunCoordinator {
     static let mcpDeferralThreshold = 15
 
     /// Low-frequency built-in tools deferred behind tool_search on initial turns.
-    static let deferredBuiltInToolNames: Set<String> = [
-        "mcp_manage",
-        "schedule_manage",
-        "model_use",
-        "artifact_acquire",
-        "resource_convert",
-    ]
+    static let deferredBuiltInToolNames: Set<String> = BuiltInToolCatalog.defaultDeferredNames
 
-    static func messagesContainOffloadedToolResult(_ messages: [ChatMessage]) -> Bool {
-        messages.contains { message in
-            message.toolCalls.contains { $0.output.contains("[TOOL RESULT OFFLOADED]") }
-        }
+    /// Attachment tools stay deferred unless a user message brought an attachment, keeping
+    /// mid-run tool outputs (such as browser screenshots) from mutating the resident tool prefix.
+    static func hasUserAttachments(in messages: [ChatMessage]) -> Bool {
+        messages.contains { $0.role == .user && !$0.attachments.isEmpty }
     }
 
     /// Single source of truth splitting candidate tools into resident wire tools vs deferred tool_search pool.
@@ -3469,6 +3786,7 @@ final class ConversationRunCoordinator {
         var effectiveDeferredBuiltIns = deferredBuiltInToolNames
         if conversationHasAttachments {
             effectiveDeferredBuiltIns.remove("resource_convert")
+            effectiveDeferredBuiltIns.remove("attachment_copy")
         }
         var residentBuiltIn: [ChatToolDefinition] = []
         var deferredBuiltIn: [ChatToolDefinition] = []
@@ -3667,7 +3985,7 @@ final class ConversationRunCoordinator {
             You are a subagent working on one task for a parent agent. The parent cannot see your work until you finish, so your final message is your report: answer the task directly, with the file paths, commands and evidence behind each finding, and say what you could not verify. Your workspace is \(workspace); the parent and other subagents may be changing files at the same time. You may use \(allowance.modelRequests) model requests, \(allowance.toolCalls) tool calls and \(Int(allowance.seconds)) seconds; when they run out, tools are turned off for one final turn in which you report what you have. Finish with delegation_result, or end with a text answer, which becomes your result.
             """
         if role == .research {
-            text += "\nYou are a research subagent: investigate and report; do not change files. Use shell_execute for read-only commands such as git log, git show, grep -rn, ls and running existing tests, and the file tools to read."
+            text += "\nYou are a research subagent: investigate and report; do not change files. Use file_search, file_list, and file_read for searching, listing, and reading files; use shell_execute for read-only commands such as git log, git show, and running existing tests."
         }
         return text
     }
@@ -3691,10 +4009,20 @@ final class ConversationRunCoordinator {
     /// working folder, whose own are in the system prompt) to the read result, once per
     /// conversation: an instruction already in an earlier tool result is not repeated.
     func attachingNearbyInstructions(_ outcome: ToolExecutionOutcome, call: ProviderToolCall, conversationID: UUID, workspaceURL: URL?) -> ToolExecutionOutcome {
+        attachingNearbyInstructionsWithTracking(outcome, call: call, conversationID: conversationID, workspaceURL: workspaceURL).outcome
+    }
+
+    func attachingNearbyInstructionsWithTracking(
+        _ outcome: ToolExecutionOutcome,
+        call: ProviderToolCall,
+        conversationID: UUID,
+        workspaceURL: URL?,
+        excludingContents: Set<String> = []
+    ) -> (outcome: ToolExecutionOutcome, newlyAttachedContents: [String]) {
         struct Arguments: Decodable { let path: String }
         guard let root = promptWorkingDirectory(conversationID: conversationID, workspaceURL: workspaceURL).url,
               let path = (try? JSONDecoder().decode(Arguments.self, from: Data(call.function.arguments.utf8)))?.path,
-              !path.hasPrefix("limare://") else { return outcome }
+              !path.hasPrefix("limare://") else { return (outcome, []) }
         let expanded = (path as NSString).expandingTildeInPath
         let file = expanded.hasPrefix("/") ? URL(fileURLWithPath: expanded) : root.appendingPathComponent(expanded)
         // Like opencode, an instruction file counts as loaded only while the model's context still
@@ -3710,9 +4038,13 @@ final class ConversationRunCoordinator {
         let outputs = context.flatMap(\.toolCalls).map(\.output).filter { $0.contains("Instructions from: ") }
         let systemPaths = Set(CodingAgentPrompt.systemInstructionPaths(workingDirectory: root).map(\.path))
         let found = CodingAgentPrompt.nearbyInstructions(forFileAt: file, root: root, excluding: systemPaths)
-            .filter { block in !outputs.contains { $0.contains(block.content) } }
-        guard !found.isEmpty else { return outcome }
-        return outcome.appendingText("\n\n<system-reminder>\n" + found.map(\.content).joined(separator: "\n\n") + "\n</system-reminder>")
+            .filter { block in
+                !excludingContents.contains(block.content)
+                    && !outputs.contains { $0.contains(block.content) }
+            }
+        guard !found.isEmpty else { return (outcome, []) }
+        let attached = outcome.appendingText("\n\n<system-reminder>\n" + found.map(\.content).joined(separator: "\n\n") + "\n</system-reminder>")
+        return (attached, found.map(\.content))
     }
 
     func buildRuntimeCapabilityManifest(
@@ -3791,9 +4123,11 @@ No tools, shell, browser, or file system access are available for this turn. Res
             includeMCP: false,
             conversationID: conversationID
         )
-        // An unattended run has no one to answer a question card.
+        // An unattended run has no one to answer a question card or monitor interactive background shells.
         if let runID, isUnattended(runID: runID) {
-            candidateBuiltIns.removeAll { $0.function.name == "ask_user_question" }
+            candidateBuiltIns.removeAll {
+                $0.function.name == "ask_user_question" || $0.function.name == "shell_task"
+            }
         }
         let subagentBinding = runID.flatMap { subagentRuns[$0] }
         let subagentTask = subagentBinding.flatMap { subagents?.store.tasks[$0.taskID] }
@@ -3803,17 +4137,11 @@ No tools, shell, browser, or file system access are available for this turn. Res
             }
             candidateBuiltIns.append(HarnessToolDefinitions.delegationResultDefinition)
         }
-        if !conversationHasAttachments {
-            candidateBuiltIns.removeAll { $0.function.name == "attachment_copy" }
-        }
         let retained = contextLifecycle.retainedMessages(
             conversationID: conversationID,
             messages: conversationMessages(for: conversationID),
             protectionHints: runID.flatMap { runProtectionHints[$0] } ?? ContextProtectionHints()
         )
-        if !Self.messagesContainOffloadedToolResult(retained) {
-            candidateBuiltIns.removeAll { $0.function.name == "tool_result_read" }
-        }
 
         let rawMCPToolDefs: [ChatToolDefinition]
         if !validationFailed {
@@ -3837,9 +4165,7 @@ No tools, shell, browser, or file system access are available for this turn. Res
         )
         let loaded = Self.loadedDeferredToolNames(in: retained)
             .union(runID.flatMap { runLoadedDeferredTools[$0] } ?? [])
-        var toolDefinitions = split.residentBuiltInTools
-            + split.residentMCPTools
-            + split.deferredPool.filter { loaded.contains($0.function.name) }
+        var toolDefinitions = split.residentBuiltInTools + split.residentMCPTools
         let exposesToolSearch = !split.deferredPool.isEmpty
             && (subagentBinding == nil || SubagentCoordinator.allows("tool_search", role: subagentBinding!.role, allowWeb: subagentBinding!.allowWeb))
         if exposesToolSearch {
@@ -3850,6 +4176,7 @@ No tools, shell, browser, or file system access are available for this turn. Res
         } else if let runID {
             runDeferredCandidates.removeValue(forKey: runID)
         }
+        toolDefinitions.append(contentsOf: split.deferredPool.filter { loaded.contains($0.function.name) })
 
         // 2. Static Global Prefix (cross-workspace, cross-day cacheable)
         var staticSections: [String] = [CodingAgentPrompt.base]
@@ -3926,7 +4253,8 @@ No tools, shell, browser, or file system access are available for this turn. Res
         // 3. Dynamic Per-Workspace / Per-Day / Per-Turn Tail
         var dynamicSections: [String] = []
         if let workingURL {
-            dynamicSections.append(CodingAgentPrompt.environment(modelID: modelID, workingDirectory: workingURL, hasProject: hasExplicitProjectFolder))
+            let promptDate = runID.flatMap { activeRuns[conversationID]?.id == $0 ? activeRuns[conversationID]?.startedAt : nil } ?? Date()
+            dynamicSections.append(CodingAgentPrompt.environment(modelID: modelID, workingDirectory: workingURL, hasProject: hasExplicitProjectFolder, now: promptDate))
             if let instructions = CodingAgentPrompt.instructions(workingDirectory: workingURL) {
                 dynamicSections.append(instructions)
             }
@@ -3942,7 +4270,7 @@ No tools, shell, browser, or file system access are available for this turn. Res
         if let memoryFragment {
             dynamicSections.append(memoryFragment)
         }
-        if let runID {
+        if let runID, reportedMemoryProjectionRuns.insert(runID).inserted {
             let outcome = memorySnapshot.map { (kind: $0.kind, summary: $0.summary) }
                 ?? memoryProjectionOutcome(shouldProject: shouldProject, projected: memoryFragment != nil)
             runtimeEvents.record(conversationID: conversationID, runID: runID, domain: .run,
@@ -4151,26 +4479,11 @@ No tools, shell, browser, or file system access are available for this turn. Res
         var currentTools = candidateTools
 
         let resolvedRunID = runID ?? activeRuns[conversationID]?.id
-        let effectiveMessages: [ChatMessage]
-        if let resolvedRunID, let working = lastRequestContexts[resolvedRunID] {
-            effectiveMessages = working
-        } else {
-            effectiveMessages = contextLifecycle.retainedMessages(
-                conversationID: conversationID,
-                messages: conversationMessages(for: conversationID),
-                protectionHints: resolvedRunID.flatMap { runProtectionHints[$0] } ?? ContextProtectionHints()
-            )
-        }
-        let hasOffload = Self.messagesContainOffloadedToolResult(effectiveMessages)
         let subagentBinding = resolvedRunID.flatMap { subagentRuns[$0] }
         let subagentAllowsToolResultRead = subagentBinding.map {
             SubagentCoordinator.allows("tool_result_read", role: $0.role, allowWeb: $0.allowWeb)
         } ?? true
-        if hasOffload && subagentAllowsToolResultRead {
-            if !currentTools.contains(where: { $0.function.name == "tool_result_read" }) {
-                currentTools.append(HarnessToolDefinitions.toolResultReadDefinition)
-            }
-        } else {
+        if !subagentAllowsToolResultRead {
             currentTools.removeAll(where: { $0.function.name == "tool_result_read" })
         }
 
@@ -4199,6 +4512,20 @@ No tools, shell, browser, or file system access are available for this turn. Res
         buildChatRequestHistory(conversationID: conversationID, runID: nil, workspaceURL: nil, fallback: nil)
     }
 
+    func requestText(for message: ChatMessage, in conversationID: UUID) -> String {
+        let base = message.requestText
+        guard message.isUserPrompt, message.content.contains("@"),
+              let index = ComposerMentionProvider.conversationReferenceIndex(
+                for: message.content,
+                conversations: conversationStore?.conversations ?? [],
+                excluding: conversationID,
+                summaryLoader: { [weak self] id in self?.contextLifecycle.compactionSummary(for: id) }
+              ) else {
+            return base
+        }
+        return base + "\n\n" + index
+    }
+
     func buildChatRequestHistory(
         conversationID: UUID,
         runID: UUID? = nil,
@@ -4209,7 +4536,8 @@ No tools, shell, browser, or file system access are available for this turn. Res
         return Self.buildChatRequestHistory(
             messages: msgs,
             systemPrompt: computeSystemPrompt(for: conversationID, runID: runID, workspaceURL: workspaceURL),
-            fallback: fallback
+            fallback: fallback,
+            userRequestText: { [weak self] msg in self?.requestText(for: msg, in: conversationID) ?? msg.requestText }
         )
     }
 
@@ -4234,7 +4562,8 @@ No tools, shell, browser, or file system access are available for this turn. Res
         messages msgs: [ChatMessage],
         systemPrompt: String,
         fallback: [ChatRequestMessage]? = nil,
-        wireToolArguments: [String: String] = [:]
+        wireToolArguments: [String: String] = [:],
+        userRequestText: (ChatMessage) -> String = { $0.requestText }
     ) -> [ChatRequestMessage] {
         let systemMsg = ChatRequestMessage(role: "system", content: systemPrompt)
         guard !msgs.isEmpty else {
@@ -4248,12 +4577,13 @@ No tools, shell, browser, or file system access are available for this turn. Res
                 if msg.state == .failed {
                     continue
                 }
+                let text = userRequestText(msg)
                 if msg.attachments.isEmpty {
-                    history.append(ChatRequestMessage(role: "user", content: msg.requestText))
+                    history.append(ChatRequestMessage(role: "user", content: text))
                 } else {
                     var parts: [ChatContentPart] = []
                     if !msg.content.isEmpty {
-                        parts.append(.text(msg.requestText))
+                        parts.append(.text(text))
                     }
                     for att in msg.attachments {
                         parts.append(.attachment(att))
@@ -4415,7 +4745,7 @@ No tools, shell, browser, or file system access are available for this turn. Res
         let manifest = buildRuntimeCapabilityManifest(
             conversationID: conversationID,
             workspaceURL: defaultWorkspaceConfiguration(conversationID: conversationID)?.url,
-            conversationHasAttachments: messages.contains(where: { !$0.attachments.isEmpty }),
+            conversationHasAttachments: Self.hasUserAttachments(in: messages),
             modelID: modelID,
             options: options
         )
@@ -4477,7 +4807,7 @@ No tools, shell, browser, or file system access are available for this turn. Res
             contextUsage[conversationID] = snapshot
         }
         let observedRatio = Double(inputTokens) / Double(baseline.rawTotalInputTokens)
-        logs.info("ContextLifecycle", "Recorded provider telemetry for \(modelID): actual=\(inputTokens) rawTotal=\(baseline.rawTotalInputTokens) (content=\(baseline.rawContentInputTokens) tools=\(baseline.toolReserve)) ratio=\(String(format: "%.2f", observedRatio)) factor=\(String(format: "%.2f", factor))")
+        logs.info("ContextLifecycle", "Recorded provider telemetry for \(modelID) conv=\(conversationID.uuidString.prefix(8)): actual=\(inputTokens) rawTotal=\(baseline.rawTotalInputTokens) (content=\(baseline.rawContentInputTokens) tools=\(baseline.toolReserve)) ratio=\(String(format: "%.2f", observedRatio)) factor=\(String(format: "%.2f", factor))")
     }
 }
 
@@ -4509,6 +4839,8 @@ private final class CoordinatorLoopObserver: AgentLoopObserver {
     private var wait: ProviderWait?
     private var lastUsage: ProviderUsageTelemetry?
     private var transportFailure: String?
+    private var lastRecordedThinkingMetadata: [String: String]?
+    private var lastRecordedToolNames: [String]?
 
     init(
         coordinator: ConversationRunCoordinator,
@@ -4593,10 +4925,14 @@ private final class CoordinatorLoopObserver: AgentLoopObserver {
     }
 
     func onProviderThinkingResolved(_ metadata: [String: String]) {
+        guard lastRecordedThinkingMetadata != metadata else { return }
+        lastRecordedThinkingMetadata = metadata
         coordinator?.recordProviderThinking(conversationID: conversationID, runID: runID, metadata: metadata)
     }
 
     func onProviderRequestToolNames(_ names: [String]) {
+        guard lastRecordedToolNames != names else { return }
+        lastRecordedToolNames = names
         coordinator?.recordProviderToolNames(conversationID: conversationID, runID: runID, names: names)
     }
 

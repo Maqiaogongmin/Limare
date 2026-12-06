@@ -7,12 +7,9 @@ enum AppScreen: String, Hashable {
     case settingsModelGroups
     case settingsUsage
     case settingsExtensions
-    case settingsSkills
     case settingsSoul
     case settingsVoice
     case settingsArchived
-    case settingsMCP
-    case settingsHooks
     case settingsPermissions
     case settingsRemoteAccess
     case settingsLogs
@@ -28,12 +25,9 @@ enum AppScreen: String, Hashable {
         case .settingsModelGroups: String(localized: "Model Groups")
         case .settingsUsage: String(localized: "Usage")
         case .settingsExtensions: String(localized: "Extensions")
-        case .settingsSkills: String(localized: "Skills")
         case .settingsSoul: String(localized: "Personalization")
         case .settingsVoice: String(localized: "Voice")
         case .settingsArchived: String(localized: "Archived")
-        case .settingsMCP: String(localized: "MCP")
-        case .settingsHooks: String(localized: "Hooks")
         case .settingsPermissions: String(localized: "Permissions")
         case .settingsRemoteAccess: String(localized: "Remote Access")
         case .settingsLogs: String(localized: "Logs")

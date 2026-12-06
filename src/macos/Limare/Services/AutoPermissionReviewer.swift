@@ -108,6 +108,7 @@ final class AutoPermissionReviewer: PermissionReviewing {
 
         let client = self.client
         let timeout = self.timeoutSeconds
+        let conversationID = self.staticContext?.conversationID
         do {
             return try await withThrowingTaskGroup(of: AutoReviewDecision.self) { group in
                 group.addTask {
@@ -124,7 +125,8 @@ final class AutoPermissionReviewer: PermissionReviewing {
                             maxOutputTokens: 256,
                             provider: provider,
                             model: targetModel,
-                            usageKind: .permissionReview
+                            usageKind: .permissionReview,
+                            conversationID: conversationID
                         )
                     )
                     for try await event in stream {

@@ -646,12 +646,13 @@ final class ChatStore {
         for msg in messages {
             switch msg.role {
             case .user:
+                let text = runCoordinator.requestText(for: msg, in: conversationID)
                 if msg.attachments.isEmpty {
-                    conversation.append(ChatRequestMessage(role: "user", content: msg.requestText))
+                    conversation.append(ChatRequestMessage(role: "user", content: text))
                 } else {
                     var parts: [ChatContentPart] = []
                     if !msg.content.isEmpty {
-                        parts.append(.text(msg.requestText))
+                        parts.append(.text(text))
                     }
                     for att in msg.attachments {
                         parts.append(.attachment(att))
@@ -708,7 +709,6 @@ final class ChatStore {
         guard canSend else { return false }
         errorMessage = nil
 
-        let prompt = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         let attachmentsToSend = pendingAttachments
         let targetConversationID = viewedConversationID ?? standaloneConversationID
         let input = ConversationInteractionService.Input(
@@ -724,11 +724,11 @@ final class ChatStore {
         case .steered, .queued, .compacting:
             clearSentComposer()
             return true
-        case .started:
-            showAdmittedInput(conversationID: targetConversationID, prompt: prompt, attachments: attachmentsToSend)
+        case .started(_, _, let messageID):
+            showAdmittedInput(conversationID: targetConversationID, messageID: messageID)
             return true
-        case .committedNotStarted:
-            showAdmittedInput(conversationID: targetConversationID, prompt: prompt, attachments: attachmentsToSend)
+        case .committedNotStarted(_, let messageID):
+            showAdmittedInput(conversationID: targetConversationID, messageID: messageID)
             // A run that failed while starting has already reported its own error.
             return false
         case .refused(let refusal):
@@ -739,9 +739,12 @@ final class ChatStore {
 
     /// The input is durable: show it, clear the composer, and extend the cached provider request
     /// history the way a reload would build it.
-    private func showAdmittedInput(conversationID: UUID, prompt: String, attachments: [ChatAttachment]) {
+    private func showAdmittedInput(conversationID: UUID, messageID: UUID) {
         messages = runCoordinator.conversationMessages(for: conversationID)
         clearSentComposer()
+        guard let message = messages.last(where: { $0.id == messageID }) else { return }
+        let prompt = runCoordinator.requestText(for: message, in: conversationID)
+        let attachments = message.attachments
 
         let systemMessage = ChatRequestMessage(role: "system", content: authoritativeInitialSystemPrompt(for: conversationID))
         if conversation.isEmpty {
@@ -830,6 +833,7 @@ final class ChatStore {
         runCoordinator.resetForConversationBoundary(leaving: conversationID)
         runCoordinator.computerUseAppAuthorization?.forget(conversationID: conversationID)
         runCoordinator.subagents?.conversationCleared(conversationID)
+        runCoordinator.backgroundShells.stopAll(for: conversationID)
         if let convStore = conversationStore, let activeID = viewedConversationID {
             convStore.updateConversationMessages(id: activeID, messages: [])
             if let hookCoordinator {

@@ -70,8 +70,7 @@ final class VoiceOutputStore {
 
         state = .preparing(messageID: messageID)
         runSession(sessionID, messageID: messageID) { store in
-            let seed = Int.random(in: 0...100_000)
-            let prepared = try await store.resolver.prepare(text: text, sessionSeed: seed)
+            let prepared = try await store.resolver.prepare(text: text)
             guard store.isActive(sessionID) else { return }
 
             switch prepared {

@@ -13,7 +13,6 @@ public final class SystemSpeechSpeaker: NSObject, SystemSpeechSpeaking, AVSpeech
     private let lock = NSLock()
     private var activeContinuation: CheckedContinuation<Void, Error>?
     private var activeUtteranceID: ObjectIdentifier?
-    private var isCurrentlySpeaking = false
     private var isPaused = false
 
     public override init() {
@@ -35,7 +34,6 @@ public final class SystemSpeechSpeaker: NSObject, SystemSpeechSpeaking, AVSpeech
                 lock.lock()
                 self.activeContinuation = continuation
                 self.activeUtteranceID = utteranceID
-                self.isCurrentlySpeaking = true
                 lock.unlock()
 
                 synthesizer.speak(utterance)
@@ -77,7 +75,6 @@ public final class SystemSpeechSpeaker: NSObject, SystemSpeechSpeaking, AVSpeech
         let continuation = activeContinuation
         activeContinuation = nil
         activeUtteranceID = nil
-        isCurrentlySpeaking = false
         lock.unlock()
 
         synthesizer.stopSpeaking(at: .immediate)
@@ -95,7 +92,6 @@ public final class SystemSpeechSpeaker: NSObject, SystemSpeechSpeaking, AVSpeech
         let continuation = activeContinuation
         activeContinuation = nil
         activeUtteranceID = nil
-        isCurrentlySpeaking = false
         lock.unlock()
 
         continuation?.resume()
@@ -110,7 +106,6 @@ public final class SystemSpeechSpeaker: NSObject, SystemSpeechSpeaking, AVSpeech
         let continuation = activeContinuation
         activeContinuation = nil
         activeUtteranceID = nil
-        isCurrentlySpeaking = false
         lock.unlock()
 
         continuation?.resume(throwing: CancellationError())

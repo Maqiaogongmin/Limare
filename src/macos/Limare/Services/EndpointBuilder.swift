@@ -63,6 +63,20 @@ enum EndpointBuilder {
         return url
     }
 
+    static func geminiV1BetaEndpoint(baseURL: String, suffix: String) throws -> URL {
+        let trimmedBase = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let pathSegments = URLComponents(string: trimmedBase)?.path.lowercased().split(separator: "/") ?? []
+        let hasV1Beta = pathSegments.contains("v1beta")
+        let trimmedSuffix = suffix.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let cleanSuffix = trimmedSuffix.lowercased().hasPrefix("v1beta/") && hasV1Beta
+            ? String(trimmedSuffix.dropFirst(7))
+            : trimmedSuffix
+        let endpointName = (hasV1Beta || cleanSuffix.lowercased().hasPrefix("v1beta/"))
+            ? cleanSuffix
+            : "v1beta/\(cleanSuffix)"
+        return try endpoint(baseURL: baseURL, appendV1Suffix: false, endpoint: endpointName)
+    }
+
     static func displayPath(for url: URL) -> String {
         guard let host = url.host else { return url.path }
         return host + url.path

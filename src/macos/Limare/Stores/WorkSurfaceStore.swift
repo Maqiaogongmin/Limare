@@ -14,6 +14,8 @@ public final class WorkSurfaceStore {
     static let filesNavigatorID = "files"
     /// Content ID of the one Changes tab a window has.
     static let changesID = "changes"
+    /// Content ID of the one Subagents tab a window has.
+    static let subagentsID = "subagents"
 
     /// How far the Work Surface reaches past its own column, as a preview or page needs the room.
     public enum Coverage: Sendable, Equatable {
@@ -140,6 +142,12 @@ public final class WorkSurfaceStore {
     @discardableResult
     public func openFiles() -> UUID {
         open(kind: .files, contentID: Self.filesNavigatorID)
+    }
+
+    /// Convenience helper to open or focus the Subagents tab.
+    @discardableResult
+    public func openSubagents() -> UUID {
+        open(kind: .subagents, contentID: Self.subagentsID)
     }
 
     /// Focuses an existing tab by its unique identifier and ensures the Work Surface is presented.

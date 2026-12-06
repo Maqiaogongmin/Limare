@@ -92,6 +92,7 @@ struct RunTraceProjection: Sendable {
             switch started.metadata["tool"] {
             case "file_read": return String(localized: "Reading file")
             case "shell_execute": return String(localized: "Running command")
+            case "shell_task": return String(localized: "Managing background shell")
             case "browser_use": return String(localized: "Browsing web")
             default: return String(localized: "Using connected tool")
             }
@@ -145,12 +146,18 @@ final class RuntimeEventStore {
     private let encoder: JSONEncoder
     private let decoder: JSONDecoder
     private let persistenceWriter: ((Data, URL) throws -> Void)?
-    private let maximumEventsPerRun = 500
+    private let maximumEventsPerRun: Int
+    private let ioQueue = DispatchQueue(label: "app.limare.runtime-event-store.io", qos: .utility)
+    private var pendingFlushTasks: [UUID: Task<Void, Never>] = [:]
+    private var terminalRunIDs: Set<UUID> = []
+    private let flushDebounceNanoseconds: UInt64 = 500_000_000
+    private static let terminalEventKinds: Set<String> = ["run.completed", "run.failed", "run.cancelled", "run.interrupted"]
 
     init(
         storageRootURL: URL? = nil,
         fileManager: FileManager = .default,
-        persistenceWriter: ((Data, URL) throws -> Void)? = nil
+        persistenceWriter: ((Data, URL) throws -> Void)? = nil,
+        maximumEventsPerRun: Int = 2_500
     ) {
         self.fileManager = fileManager
         let applicationRoot = storageRootURL ?? LimareStorage.defaultRoot
@@ -158,6 +165,7 @@ final class RuntimeEventStore {
         encoder = JSONEncoder()
         decoder = JSONDecoder()
         self.persistenceWriter = persistenceWriter
+        self.maximumEventsPerRun = max(2, maximumEventsPerRun)
         encoder.dateEncodingStrategy = .iso8601
         decoder.dateDecodingStrategy = .iso8601
         try? fileManager.createDirectory(at: rootURL, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
@@ -171,11 +179,21 @@ final class RuntimeEventStore {
         var list = eventsByRun[runID] ?? []
         let nextSequence = (list.map(\.sequence).max() ?? 0) + 1
         list.append(RuntimeEvent(sequence: nextSequence, conversationID: conversationID, runID: runID, domain: domain, kind: kind, severity: severity, summary: sanitizeSummary(summary), metadata: cleanMetadata))
+        var didCreateTruncationMarker = false
         if list.count > maximumEventsPerRun {
-            let firstLostSequence = list.sorted { $0.sequence < $1.sequence }.first?.sequence ?? 0
-            let retained = Array(list.sorted { $0.sequence < $1.sequence }.suffix(maximumEventsPerRun - 1))
-            let marker = list.first(where: { $0.kind == "trace.truncated" }) ?? RuntimeEvent(
-                sequence: firstLostSequence,
+            let sorted = list.sorted { $0.sequence < $1.sequence }
+            let startAnchor = sorted.first(where: { $0.kind == "run.started" })
+            let existingMarker = sorted.first(where: { $0.kind == "trace.truncated" })
+            let nonPinned = sorted.filter { $0.kind != "trace.truncated" && $0.id != startAnchor?.id }
+            let prefixCount = (startAnchor != nil ? 1 : 0) + 1
+            let keepTailCount = max(0, maximumEventsPerRun - prefixCount)
+            let dropCount = max(0, nonPinned.count - keepTailCount)
+            let firstLost = dropCount > 0 ? nonPinned.first : nil
+            let retainedTail = keepTailCount > 0 ? Array(nonPinned.suffix(keepTailCount)) : []
+            didCreateTruncationMarker = (existingMarker == nil)
+            let marker = existingMarker ?? RuntimeEvent(
+                timestamp: firstLost?.timestamp ?? sorted.first?.timestamp ?? Date(),
+                sequence: firstLost?.sequence ?? ((startAnchor?.sequence ?? 0) + 1),
                 conversationID: conversationID,
                 runID: runID,
                 domain: .run,
@@ -184,26 +202,95 @@ final class RuntimeEventStore {
                 summary: "Earlier trace history was omitted.",
                 metadata: ["truncated": "true"]
             )
-            list = [marker] + retained.filter { $0.kind != "trace.truncated" }
+            list = (startAnchor.map { [$0] } ?? []) + [marker] + retainedTail
         }
         eventsByRun[runID] = list
-        persist(list, conversationID: conversationID, runID: runID)
+
+        if Self.terminalEventKinds.contains(kind) {
+            terminalRunIDs.insert(runID)
+        }
+        let shouldFlushImmediately = persistenceWriter != nil
+            || didCreateTruncationMarker
+            || terminalRunIDs.contains(runID)
+            || domain == .run
+            || domain == .failure
+            || domain == .recovery
+            || kind == "trace.truncated"
+            || kind.hasPrefix("memory.")
+
+        if shouldFlushImmediately {
+            pendingFlushTasks.removeValue(forKey: runID)?.cancel()
+            if persistenceWriter != nil {
+                ioQueue.sync {}
+                persist(list, conversationID: conversationID, runID: runID)
+            } else {
+                let url = snapshotURL(conversationID: conversationID, runID: runID)
+                let snapshot = list
+                ioQueue.sync {
+                    Self.writeSnapshot(snapshot, to: url)
+                }
+            }
+        } else {
+            pendingFlushTasks.removeValue(forKey: runID)?.cancel()
+            let debounce = flushDebounceNanoseconds
+            pendingFlushTasks[runID] = Task { [weak self] in
+                try? await Task.sleep(nanoseconds: debounce)
+                guard !Task.isCancelled, let self else { return }
+                self.flushDebounced(conversationID: conversationID, runID: runID)
+            }
+        }
     }
 
     /// A deleted conversation's run events go with it; they were kept forever before and all of
     /// them were loaded at every launch.
     func removeEvents(conversationID: UUID) {
+        let removedRunIDs = eventsByRun.compactMap { $0.value.first?.conversationID == conversationID ? $0.key : nil }
+        for runID in removedRunIDs {
+            pendingFlushTasks.removeValue(forKey: runID)?.cancel()
+            terminalRunIDs.remove(runID)
+        }
         eventsByRun = eventsByRun.filter { $0.value.first?.conversationID != conversationID }
-        try? fileManager.removeItem(at: rootURL.appendingPathComponent(conversationID.uuidString, isDirectory: true))
+        let conversationDir = rootURL.appendingPathComponent(conversationID.uuidString, isDirectory: true)
+        ioQueue.sync {
+            try? FileManager.default.removeItem(at: conversationDir)
+        }
     }
 
     func events(for runID: UUID) -> [RuntimeEvent] { (eventsByRun[runID] ?? []).sorted { $0.sequence < $1.sequence } }
     func trace(for runID: UUID) -> RunTraceProjection { RunTraceProjection(events: events(for: runID)) }
 
+    private func snapshotURL(conversationID: UUID, runID: UUID) -> URL {
+        rootURL
+            .appendingPathComponent(conversationID.uuidString, isDirectory: true)
+            .appendingPathComponent("\(runID.uuidString).json")
+    }
+
     private func fileURL(conversationID: UUID, runID: UUID) -> URL {
         let directory = rootURL.appendingPathComponent(conversationID.uuidString, isDirectory: true)
         try? fileManager.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         return directory.appendingPathComponent("\(runID.uuidString).json")
+    }
+
+    private func flushDebounced(conversationID: UUID, runID: UUID) {
+        pendingFlushTasks.removeValue(forKey: runID)
+        guard let snapshot = eventsByRun[runID] else { return }
+        let url = snapshotURL(conversationID: conversationID, runID: runID)
+        ioQueue.async {
+            Self.writeSnapshot(snapshot, to: url)
+        }
+    }
+
+    nonisolated private static func writeSnapshot(_ events: [RuntimeEvent], to url: URL) {
+        let fm = FileManager.default
+        let directory = url.deletingLastPathComponent()
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        do {
+            try fm.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            let data = try encoder.encode(events)
+            try data.write(to: url, options: .atomic)
+            try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        } catch { /* Observability must never alter the run's outcome. */ }
     }
 
     private func persist(_ events: [RuntimeEvent], conversationID: UUID, runID: UUID) {
@@ -223,7 +310,11 @@ final class RuntimeEventStore {
         guard let enumerator = fileManager.enumerator(at: rootURL, includingPropertiesForKeys: nil) else { return }
         for case let url as URL in enumerator where url.pathExtension == "json" {
             guard let events = try? decoder.decode([RuntimeEvent].self, from: Data(contentsOf: url)), let runID = events.first?.runID else { continue }
-            eventsByRun[runID] = events.sorted { $0.sequence < $1.sequence }
+            let sorted = events.sorted { $0.sequence < $1.sequence }
+            eventsByRun[runID] = sorted
+            if sorted.contains(where: { Self.terminalEventKinds.contains($0.kind) }) {
+                terminalRunIDs.insert(runID)
+            }
         }
     }
 

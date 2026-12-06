@@ -21,12 +21,6 @@ struct ComposerThinkingControl: View {
         )
     }
 
-    private var offLabel: String {
-        guard case .direct(let providerID, let modelID) = currentModelSource,
-              let provider = appState.providers.providers.first(where: { $0.id == providerID }) else { return String(localized: "Model Default") }
-        return ProviderThinkingResolution.offLabel(model: provider.models.first(where: { $0.id == modelID }), provider: provider)
-    }
-
     var body: some View {
         if thinkingState.isVisible {
             // In a narrow composer the level's name gives way first, so the model's name can stay.
@@ -56,7 +50,7 @@ struct ComposerThinkingControl: View {
                     ))
                 }
             } else {
-                Toggle(offLabel, isOn: Binding(
+                Toggle(thinkingState.offLabel, isOn: Binding(
                     get: { thinkingState.requestedOverride == .off || (thinkingState.requestedOverride == nil && thinkingState.effectiveLevel == .off) },
                     set: { _ in selectLevel(.off) }
                 ))

@@ -225,30 +225,22 @@ private struct VoiceListeningWaveGlyph: View {
 }
 
 /// A voice input or read-aloud failure, beside the control that failed: one line, the full text
-/// on hover, an optional fix action and a dismiss button.
+/// on hover and a dismiss button.
 struct VoiceErrorCapsule: View {
     let message: String
-    var actionTitle: LocalizedStringKey? = nil
-    var onAction: () -> Void = {}
     let onDismiss: () -> Void
 
     var body: some View {
         HStack(spacing: 6) {
             Image(systemName: "exclamationmark.triangle.fill")
                 .font(.system(size: 10))
-                .foregroundStyle(.orange)
+                .foregroundStyle(AppColors.statusWarning)
             Text(message)
                 .font(.caption2)
                 .lineLimit(1)
                 .truncationMode(.tail)
                 .foregroundStyle(.secondary)
                 .help(message)
-            if let actionTitle {
-                Button(actionTitle, action: onAction)
-                    .font(.caption2.bold())
-                    .buttonStyle(.plain)
-                    .foregroundStyle(Color.accentColor)
-            }
             Button(action: onDismiss) {
                 Image(systemName: "xmark")
                     .font(.system(size: 8, weight: .bold))

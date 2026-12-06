@@ -1,7 +1,7 @@
 import { h, clear, icon } from '../dom.js';
 import { openConversationActions } from './conversation-actions.js';
 import { renderMessage } from './message.js';
-import { groupTranscript, currentFold, renderEntry, entryIDs, finishedCompactionLine, currentCompactionLine } from './transcript.js';
+import { groupTranscript, currentFold, renderEntry, entryIDs, finishedCompactionLine, currentCompactionLine, shouldFillViewport, shouldPreloadOnScroll } from './transcript.js';
 import { loadMarkdown, isMarkdownReady } from '../markdown.js';
 import { runBadge } from './list.js';
 import { t } from '../i18n.js';
@@ -32,6 +32,7 @@ export class ConversationView {
     this.conversationID = conversationID;
     this.ui = { openTools: new Set(), openReasoning: new Set(), openHistory: new Set() };
     this.loadingEarlier = false;
+    this.suppressScrollLoad = false;
     this.pendingMessages = new Map(); // upserts waiting for the next frame
     this.frozen = null; // the last turn's fold while the reader is away from the bottom
     this.wasActive = null;
@@ -131,7 +132,7 @@ export class ConversationView {
     for (const entry of this.group()) {
       this.entryElement(entry.key)?.replaceWith(renderEntry(entry, this.ui));
     }
-    this.messages.scrollTop = this.messages.scrollHeight - fromBottom;
+    this.setScrollTopProgrammatically(this.messages.scrollHeight - fromBottom);
   }
 
   entryElement(key) {
@@ -170,10 +171,16 @@ export class ConversationView {
     return m.scrollHeight - m.scrollTop - m.clientHeight < 80;
   }
 
+  setScrollTopProgrammatically(value) {
+    this.suppressScrollLoad = true;
+    this.messages.scrollTop = value;
+    requestAnimationFrame(() => { this.suppressScrollLoad = false; });
+  }
+
   keepBottom(update) {
     const stick = this.nearBottom();
     update();
-    if (stick) this.messages.scrollTop = this.messages.scrollHeight;
+    if (stick) this.setScrollTopProgrammatically(this.messages.scrollHeight);
   }
 
   // Store events -------------------------------------------------------------
@@ -192,10 +199,10 @@ export class ConversationView {
     for (const entry of this.group(open.messages)) fragment.append(renderEntry(entry, this.ui));
     this.messages.append(fragment);
     this.placeCompactions();
-    this.messages.scrollTop = this.messages.scrollHeight;
+    this.setScrollTopProgrammatically(this.messages.scrollHeight);
     this.updateSummary();
     this.updateRun();
-    this.loadEarlierIfNearTop();
+    this.loadEarlierToFillViewport();
   }
 
   /// Older messages go above the ones on screen without moving what the reader is looking at.
@@ -213,12 +220,18 @@ export class ConversationView {
     this.placeCompactions();
     this.earlier.hidden = !this.store.open.hasEarlier;
     this.earlier.textContent = t('Load Earlier Messages');
-    this.messages.scrollTop = this.messages.scrollHeight - fromBottom;
-    this.loadEarlierIfNearTop(); // one page may not fill the screen
+    this.setScrollTopProgrammatically(this.messages.scrollHeight - fromBottom);
+    this.loadEarlierToFillViewport(); // one page may not fill the screen
+  }
+
+  loadEarlierToFillViewport() {
+    if (shouldFillViewport(this.messages)) this.loadEarlier();
   }
 
   loadEarlierIfNearTop() {
-    if (this.messages.scrollTop < 600) this.loadEarlier();
+    if (shouldPreloadOnScroll({ scrollTop: this.messages.scrollTop, suppressScrollLoad: this.suppressScrollLoad })) {
+      this.loadEarlier();
+    }
   }
 
   async loadEarlier() {

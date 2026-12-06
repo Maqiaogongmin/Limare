@@ -63,6 +63,23 @@ public enum CredentialAcquisitionMethod: String, Codable, CaseIterable, Sendable
         default: displayName
         }
     }
+
+    public var credentialKind: ProviderCredentialKind {
+        switch self {
+        case .manualAPIKey, .vendorWebAPIKey: .apiKey
+        case .authorizationCodePKCE: .oauthAccessToken
+        case .azureAPIKey: .azureAPIKey
+        case .none: .none
+        }
+    }
+
+    public var defaultIdentityID: String {
+        switch self {
+        case .vendorWebAPIKey: "openrouter-web-key"
+        case .authorizationCodePKCE: "chatgpt-account"
+        case .manualAPIKey, .azureAPIKey, .none: "legacy-api-key"
+        }
+    }
 }
 
 public struct ProviderAuthenticationSelection: Codable, Hashable, Sendable {
@@ -145,7 +162,7 @@ public enum ProviderProductPolicy {
 
     public static func allowsOAuthResource(_ url: URL) -> Bool {
         guard let endpoint = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return false }
-        return endpoint.scheme == "https" && endpoint.host == "api.openai.com" && endpoint.port == nil
+        return endpoint.scheme?.lowercased() == "https" && endpoint.host?.lowercased() == "api.openai.com" && endpoint.port == nil
             && (endpoint.path == "/v1" || endpoint.path.hasPrefix("/v1/"))
             && endpoint.user == nil && endpoint.password == nil && endpoint.fragment == nil
     }
@@ -191,13 +208,7 @@ public enum ProviderProductPolicy {
         guard acquisitions(for: provider.providerIdentity, protocol: provider.protocolAdapter).contains(selection.acquisitionMethod) else {
             throw ProviderConnectionError.disabled(selection.acquisitionMethod.displayName)
         }
-        let expected: ProviderCredentialKind = switch selection.acquisitionMethod {
-        case .manualAPIKey, .vendorWebAPIKey: .apiKey
-        case .authorizationCodePKCE: .oauthAccessToken
-        case .azureAPIKey: .azureAPIKey
-        case .none: .none
-        }
-        guard expected == selection.credentialKind else { throw ProviderConnectionError.invalidCredentialRoute }
+        guard selection.acquisitionMethod.credentialKind == selection.credentialKind else { throw ProviderConnectionError.invalidCredentialRoute }
         if selection.credentialKind == .oauthAccessToken {
             if let modelsURL = provider.modelsURL {
                 guard let url = URL(string: modelsURL), allowsOAuthResource(url), url.path == "/v1/models" else {
@@ -205,10 +216,7 @@ public enum ProviderProductPolicy {
                 }
             }
             guard provider.providerIdentity == .openAI, provider.protocolAdapter == .responses,
-                  let endpoint = URLComponents(string: provider.baseURL), endpoint.scheme == "https",
-                  endpoint.host == "api.openai.com", endpoint.port == nil,
-                  ["", "/", "/v1", "/v1/"].contains(endpoint.path),
-                  endpoint.user == nil, endpoint.password == nil, endpoint.query == nil, endpoint.fragment == nil else {
+                  provider.isOfficialOpenAIEndpoint else {
                 throw ProviderConnectionError.untrustedOAuthEndpoint
             }
         }

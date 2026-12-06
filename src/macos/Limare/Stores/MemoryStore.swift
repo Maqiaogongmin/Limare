@@ -9,6 +9,11 @@ final class MemoryStore: @unchecked Sendable {
 
     /// Immutable content/date/path capture; tool-dependent guidance is formatted at dispatch.
     struct PromptSnapshot {
+        struct ProjectedFullFile: Sendable, Equatable {
+            let url: URL
+            let content: String
+        }
+
         let globalPath: String
         let dailyDirectoryPath: String
         let todayFileName: String
@@ -16,6 +21,27 @@ final class MemoryStore: @unchecked Sendable {
         let projectLongTermPath: String?
         let projectDailyPath: String?
         let projectResolutionFailed: Bool
+        let projectedFullFiles: [ProjectedFullFile]
+
+        init(
+            globalPath: String,
+            dailyDirectoryPath: String,
+            todayFileName: String,
+            sections: [String],
+            projectLongTermPath: String?,
+            projectDailyPath: String?,
+            projectResolutionFailed: Bool,
+            projectedFullFiles: [ProjectedFullFile] = []
+        ) {
+            self.globalPath = globalPath
+            self.dailyDirectoryPath = dailyDirectoryPath
+            self.todayFileName = todayFileName
+            self.sections = sections
+            self.projectLongTermPath = projectLongTermPath
+            self.projectDailyPath = projectDailyPath
+            self.projectResolutionFailed = projectResolutionFailed
+            self.projectedFullFiles = projectedFullFiles
+        }
 
         var memoryLocations: [URL] {
             [URL(fileURLWithPath: globalPath), URL(fileURLWithPath: dailyDirectoryPath)]
@@ -176,13 +202,16 @@ final class MemoryStore: @unchecked Sendable {
         guard enabled else { return nil }
         let capturedDate = nowProvider()
         let todayFileName = dailyFileName(for: capturedDate)
+        var projectedFullFiles: [PromptSnapshot.ProjectedFullFile] = []
         let global: String
+        var globalExistsOnDisk = true
         do {
             global = try String(contentsOf: globalFileURL, encoding: .utf8)
             lastError = nil
         } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
             // Absence is an empty memory, not a failed read. The next file_write recreates it.
             global = ""
+            globalExistsOnDisk = false
             lastError = nil
         } catch {
             lastError = error.localizedDescription
@@ -198,15 +227,24 @@ final class MemoryStore: @unchecked Sendable {
                 logs.error("Memory", "Could not resolve project memory: \(error.localizedDescription)")
             }
         }
-        let globalSection = Self.boundedSection(global, byteLimit: min(Self.maximumTotalBytes, Self.maximumSectionBytes)) ?? "(empty)"
+        let globalBounded = Self.boundedSectionResult(global, byteLimit: min(Self.maximumTotalBytes, Self.maximumSectionBytes))
+        let globalSection = globalBounded?.text ?? "(empty)"
+        if globalExistsOnDisk && (globalBounded == nil || globalBounded?.truncated == false) {
+            projectedFullFiles.append(.init(url: globalFileURL.standardizedFileURL, content: global))
+        }
         var sections = ["### GLOBAL.md\n\(globalSection)"]
         var remaining = max(0, Self.maximumTotalBytes - (global.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 0 : globalSection.utf8.count))
         if let project, remaining >= 1024 {
             do {
                 let raw = try String(contentsOf: project.longTerm, encoding: .utf8)
-                if let content = Self.boundedSection(raw, byteLimit: min(remaining, Self.maximumSectionBytes)) {
-                    sections.append("### PROJECT.md\n\(content)")
-                    remaining -= content.utf8.count
+                if let bounded = Self.boundedSectionResult(raw, byteLimit: min(remaining, Self.maximumSectionBytes)) {
+                    sections.append("### PROJECT.md\n\(bounded.text)")
+                    remaining -= bounded.text.utf8.count
+                    if !bounded.truncated {
+                        projectedFullFiles.append(.init(url: project.longTerm.standardizedFileURL, content: raw))
+                    }
+                } else {
+                    projectedFullFiles.append(.init(url: project.longTerm.standardizedFileURL, content: raw))
                 }
             } catch let error as CocoaError where error.code == .fileReadNoSuchFile { }
             catch {
@@ -246,9 +284,12 @@ final class MemoryStore: @unchecked Sendable {
             }
             do {
                 let raw = try String(contentsOf: url, encoding: .utf8)
-                guard let content = Self.boundedSection(raw, direction: .tail, byteLimit: min(remaining, Self.maximumDailySectionBytes)) else { continue }
-                sections.append("### daily/\(url.lastPathComponent)\n\(content)")
-                remaining -= content.utf8.count
+                guard let bounded = Self.boundedSectionResult(raw, direction: .tail, byteLimit: min(remaining, Self.maximumDailySectionBytes)) else { continue }
+                sections.append("### daily/\(url.lastPathComponent)\n\(bounded.text)")
+                remaining -= bounded.text.utf8.count
+                if !bounded.truncated {
+                    projectedFullFiles.append(.init(url: url.standardizedFileURL, content: raw))
+                }
                 dailyCount += 1
             } catch {
                 logs.error("Memory", "Skipping unreadable daily note \(url.lastPathComponent): \(error.localizedDescription)")
@@ -261,7 +302,8 @@ final class MemoryStore: @unchecked Sendable {
             sections: sections,
             projectLongTermPath: project?.longTerm.path,
             projectDailyPath: project?.daily.path,
-            projectResolutionFailed: resolutionFailed
+            projectResolutionFailed: resolutionFailed,
+            projectedFullFiles: projectedFullFiles
         )
     }
 
@@ -297,6 +339,10 @@ Keep this memory up to date as part of your normal work. Reading and writing GLO
     /// Appends deterministic truncation marker only when truncation occurs.
     /// Operates purely on derived projection without modifying canonical cached content or disk files.
     static func boundedSection(_ rawContent: String, direction: RetentionDirection = .head, byteLimit: Int = maximumSectionBytes) -> String? {
+        boundedSectionResult(rawContent, direction: direction, byteLimit: byteLimit)?.text
+    }
+
+    static func boundedSectionResult(_ rawContent: String, direction: RetentionDirection = .head, byteLimit: Int = maximumSectionBytes) -> (text: String, truncated: Bool)? {
         let limit = min(maximumSectionBytes, max(0, byteLimit))
         let metrics = projectionMetrics(rawContent)
         let trimmed = metrics.text
@@ -307,7 +353,7 @@ Keep this memory up to date as part of your normal work. Reading and writing GLO
         let needsByteTruncation = metrics.bytes > limit
 
         if !needsLineTruncation && !needsByteTruncation {
-            return trimmed
+            return (trimmed, false)
         }
 
         let markerWithNewline = "\n" + truncationMarker
@@ -328,7 +374,8 @@ Keep this memory up to date as part of your normal work. Reading and writing GLO
                 : String(utf8Prefix(String(candidateText.reversed()), maxBytes: maxContentBytes).reversed())
         }
 
-        return direction == .head ? candidateText + markerWithNewline : truncationMarker + "\n" + candidateText
+        let finalText = direction == .head ? candidateText + markerWithNewline : truncationMarker + "\n" + candidateText
+        return (finalText, true)
     }
 
     /// Safely slices a String to at most maxBytes without splitting multi-byte Unicode scalars.

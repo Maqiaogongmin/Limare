@@ -360,8 +360,8 @@ public final class DeclarativeSpeechHTTPClient: Sendable {
 
     // MARK: - Redaction
 
-    public static func redactError(_ message: String, apiKey: String?) -> String {
-        let secrets = [apiKey].compactMap { $0 }.filter { !$0.isEmpty }
+    public static func redactError(_ message: String, apiKey: String?, extraSecrets: [String] = []) -> String {
+        let secrets = ([apiKey].compactMap { $0 } + extraSecrets).filter { !$0.isEmpty }
         var safe = SecretMasker.redactCredentials(message, secrets: secrets)
         if safe.count > 1000 {
             safe = String(safe.prefix(1000)) + "… (truncated)"
@@ -441,13 +441,13 @@ public final class DeclarativeSpeechHTTPClient: Sendable {
             request.httpBody = try Self.renderJSONTemplate(bodyTemplate, variables: vars)
         }
 
-        let (data, response) = try await performData(for: request, apiKey: apiKey, isASR: true)
+        let (data, response) = try await performData(for: request, apiKey: apiKey, extraSecrets: Array(commonHeaders.values), domain: .asr)
         guard let http = response as? HTTPURLResponse else {
             throw VoiceInputError.transcriptionFailed("Invalid HTTP response from speech service.")
         }
         guard (200...299).contains(http.statusCode) else {
             let parsed = Self.parseErrorMessage(from: data) ?? (String(data: data, encoding: .utf8) ?? "")
-            let safe = Self.redactError(parsed, apiKey: apiKey)
+            let safe = Self.redactError(parsed, apiKey: apiKey, extraSecrets: Array(commonHeaders.values))
             throw VoiceInputError.transcriptionFailed("HTTP \(http.statusCode): \(safe)")
         }
 
@@ -456,7 +456,7 @@ public final class DeclarativeSpeechHTTPClient: Sendable {
             guard let json = try? JSONSerialization.jsonObject(with: data, options: []) else {
                 throw VoiceInputError.transcriptionFailed("Speech service returned non-JSON ASR response.")
             }
-            try Self.validateJSONErrorCheck(spec.errorCheck, json: json, apiKey: apiKey, isASR: true)
+            try Self.validateJSONErrorCheck(spec.errorCheck, json: json, apiKey: apiKey, extraSecrets: Array(commonHeaders.values), isASR: true)
             guard let text = Self.extractString(atPath: path, from: json) else {
                 throw VoiceInputError.transcriptionFailed("ASR response missing field at '\(path)'.")
             }
@@ -520,7 +520,7 @@ public final class DeclarativeSpeechHTTPClient: Sendable {
             request.httpBody = try Self.renderJSONTemplate(bodyTemplate, variables: vars)
         }
 
-        let (data, response) = try await performData(for: request, apiKey: apiKey, isASR: false)
+        let (data, response) = try await performData(for: request, apiKey: apiKey, extraSecrets: Array(commonHeaders.values), domain: .tts)
         try Task.checkCancellation()
 
         guard let http = response as? HTTPURLResponse else {
@@ -528,7 +528,7 @@ public final class DeclarativeSpeechHTTPClient: Sendable {
         }
         guard (200...299).contains(http.statusCode) else {
             let parsed = Self.parseErrorMessage(from: data) ?? (String(data: data, encoding: .utf8) ?? "")
-            let safe = Self.redactError(parsed, apiKey: apiKey)
+            let safe = Self.redactError(parsed, apiKey: apiKey, extraSecrets: Array(commonHeaders.values))
             throw VoiceOutputError.synthesisFailed("HTTP \(http.statusCode): \(safe)")
         }
         guard !data.isEmpty else {
@@ -775,34 +775,6 @@ public final class DeclarativeSpeechHTTPClient: Sendable {
 
     // MARK: - Declarative Model & Voice Catalog Discovery
 
-    public func fetchVoices(
-        baseURL: String,
-        authScheme: SpeechAuthScheme,
-        apiKey: String?,
-        voiceList: DeclarativeVoiceListSpec,
-        extraHeaders: [String: String] = [:],
-        variables: [String: String] = [:]
-    ) async throws -> [SpeechVoiceOption] {
-        let page = try await queryVoices(
-            baseURL: baseURL,
-            authScheme: authScheme,
-            apiKey: apiKey,
-            commonHeaders: extraHeaders,
-            spec: voiceList,
-            query: variables["query"] ?? "",
-            page: Int(variables["page"] ?? "") ?? 1,
-            cursor: variables["cursor"],
-            scope: variables["scope"],
-            extraVariables: variables
-        )
-        return page.items.map { voice in
-            let label = (voice.category?.isEmpty == false && voice.category != voice.name)
-                ? "\(voice.name) (\(voice.category!))"
-                : voice.name
-            return SpeechVoiceOption(id: voice.id, label: label)
-        }
-    }
-
     public func queryModels(
         baseURL: String,
         authScheme: SpeechAuthScheme,
@@ -933,23 +905,47 @@ public final class DeclarativeSpeechHTTPClient: Sendable {
             }
         }
 
-        let (data, response) = try await performData(for: request, apiKey: apiKey, isASR: false)
-        guard let http = response as? HTTPURLResponse else {
-            throw VoiceOutputError.synthesisFailed("Invalid HTTP response while fetching catalog.")
+        let extraSecrets = Array(commonHeaders.values)
+        var (data, response) = try await performData(for: request, apiKey: apiKey, extraSecrets: extraSecrets, domain: .catalog)
+        guard var http = response as? HTTPURLResponse else {
+            throw SpeechServiceProfileError.catalogFetchFailed("Invalid HTTP response while fetching catalog.")
+        }
+        let hasAPIKey = !(apiKey?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        if (http.statusCode == 401 || http.statusCode == 403),
+           spec.method == .get,
+           authScheme != .none,
+           hasAPIKey,
+           effectiveScope.isEmpty {
+            var publicRequest = request
+            Self.applyAuth(to: &publicRequest, authScheme: authScheme, apiKey: nil)
+            if let (retryData, retryResponse) = try? await performData(
+                for: publicRequest,
+                apiKey: nil,
+                extraSecrets: extraSecrets,
+                domain: .catalog
+            ),
+               let retryHTTP = retryResponse as? HTTPURLResponse,
+               (200...299).contains(retryHTTP.statusCode) {
+                data = retryData
+                http = retryHTTP
+            }
+            try Task.checkCancellation()
         }
         guard (200...299).contains(http.statusCode) else {
             let parsed = Self.parseErrorMessage(from: data) ?? (String(data: data, encoding: .utf8) ?? "")
-            throw VoiceOutputError.synthesisFailed("HTTP \(http.statusCode): \(Self.redactError(parsed, apiKey: apiKey))")
+            throw SpeechServiceProfileError.catalogFetchFailed(
+                "HTTP \(http.statusCode): \(Self.redactError(parsed, apiKey: apiKey, extraSecrets: extraSecrets))"
+            )
         }
         guard let json = try? JSONSerialization.jsonObject(with: data, options: []) else {
-            throw VoiceOutputError.synthesisFailed("Catalog endpoint returned non-JSON payload.")
+            throw SpeechServiceProfileError.catalogFetchFailed("Catalog endpoint returned non-JSON payload.")
         }
 
         let itemGroups: [([[String: Any]], String?)]
         let cleanedPaths = spec.itemsPaths.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
         if cleanedPaths.isEmpty {
             guard let rootArray = json as? [[String: Any]] else {
-                throw VoiceOutputError.synthesisFailed("Catalog response did not contain a JSON array.")
+                throw SpeechServiceProfileError.catalogFetchFailed("Catalog response did not contain a JSON array.")
             }
             itemGroups = [(rootArray, nil)]
         } else {
@@ -963,11 +959,13 @@ public final class DeclarativeSpeechHTTPClient: Sendable {
             }
             if !matchedAtLeastOneArray {
                 if let errMsg = Self.parseErrorMessage(from: data) {
-                    throw VoiceOutputError.synthesisFailed(Self.redactError(errMsg, apiKey: apiKey))
+                    throw SpeechServiceProfileError.catalogFetchFailed(
+                        Self.redactError(errMsg, apiKey: apiKey, extraSecrets: extraSecrets)
+                    )
                 } else if let rootArray = json as? [[String: Any]] {
                     collected.append((rootArray, nil))
                 } else if cleanedPaths.count == 1 {
-                    throw VoiceOutputError.synthesisFailed("Catalog response did not contain an array at '\(cleanedPaths[0])'.")
+                    throw SpeechServiceProfileError.catalogFetchFailed("Catalog response did not contain an array at '\(cleanedPaths[0])'.")
                 }
             }
             itemGroups = collected
@@ -1059,10 +1057,17 @@ public final class DeclarativeSpeechHTTPClient: Sendable {
 
     // MARK: - Helpers
 
+    private enum RequestErrorDomain {
+        case asr
+        case tts
+        case catalog
+    }
+
     private func performData(
         for request: URLRequest,
         apiKey: String?,
-        isASR: Bool
+        extraSecrets: [String] = [],
+        domain: RequestErrorDomain
     ) async throws -> (Data, URLResponse) {
         do {
             return try await session.data(for: request)
@@ -1076,8 +1081,15 @@ public final class DeclarativeSpeechHTTPClient: Sendable {
             throw CancellationError()
         } catch {
             if Task.isCancelled { throw CancellationError() }
-            let safeMsg = Self.redactError(error.localizedDescription, apiKey: apiKey)
-            throw isASR ? VoiceInputError.networkError(safeMsg) : VoiceOutputError.networkError(safeMsg)
+            let safeMsg = Self.redactError(error.localizedDescription, apiKey: apiKey, extraSecrets: extraSecrets)
+            switch domain {
+            case .asr:
+                throw VoiceInputError.networkError(safeMsg)
+            case .tts:
+                throw VoiceOutputError.networkError(safeMsg)
+            case .catalog:
+                throw SpeechServiceProfileError.catalogFetchFailed(safeMsg)
+            }
         }
     }
 
@@ -1280,6 +1292,7 @@ public final class DeclarativeSpeechHTTPClient: Sendable {
         _ errorCheck: DeclarativeJSONErrorCheck?,
         json: Any,
         apiKey: String?,
+        extraSecrets: [String] = [],
         isASR: Bool
     ) throws {
         guard let errorCheck else { return }
@@ -1288,7 +1301,7 @@ public final class DeclarativeSpeechHTTPClient: Sendable {
             if errorCheck.requirePresent {
                 let extractedMsg = errorCheck.messagePath.flatMap { extractString(atPath: $0, from: json) }
                 let message = extractedMsg ?? "Service response missing expected success status at '\(errorCheck.codePath)'."
-                let redacted = redactError(message, apiKey: apiKey)
+                let redacted = redactError(message, apiKey: apiKey, extraSecrets: extraSecrets)
                 if isASR {
                     throw VoiceInputError.transcriptionFailed(redacted)
                 } else {
@@ -1302,7 +1315,7 @@ public final class DeclarativeSpeechHTTPClient: Sendable {
         }
         let extractedMsg = errorCheck.messagePath.flatMap { extractString(atPath: $0, from: json) }
         let message = extractedMsg ?? "Service returned status code '\(codeVal)'."
-        let redacted = redactError(message, apiKey: apiKey)
+        let redacted = redactError(message, apiKey: apiKey, extraSecrets: extraSecrets)
         if isASR {
             throw VoiceInputError.transcriptionFailed(redacted)
         } else {

@@ -62,6 +62,7 @@ struct AgentLoopResult: Sendable {
 @MainActor
 final class AgentLoopEngine {
     typealias ToolExecutorHandler = @MainActor (ProviderToolCall, @escaping @MainActor (ToolExecutionUpdate) -> Void) async -> ToolExecutionOutcome
+    typealias ToolBatchExecutorHandler = @MainActor ([ProviderToolCall]) async -> [ToolExecutionOutcome]
     typealias SystemPromptProvider = @MainActor () -> String
     typealias ToolsProvider = @MainActor () -> [ChatToolDefinition]
     /// Where the loop takes in messages that arrived while it worked (`PendingUserMessagesProvider`).
@@ -99,6 +100,7 @@ final class AgentLoopEngine {
         options: ChatInferenceOptions = ChatInferenceOptions(),
         tools: [ChatToolDefinition],
         toolsProvider: ToolsProvider? = nil,
+        disableToolCallsProvider: (@MainActor () -> Bool)? = nil,
         configuration: AgentLoopConfiguration,
         initialMessages: [ChatRequestMessage],
         systemPromptProvider: SystemPromptProvider? = nil,
@@ -111,6 +113,7 @@ final class AgentLoopEngine {
         safeBoundary: SafeBoundaryHandler? = nil,
         toolCallCanceller: ToolCallCanceller? = nil,
         toolExecutor: ToolExecutorHandler,
+        toolBatchExecutor: ToolBatchExecutorHandler? = nil,
         observer: AgentLoopObserver? = nil
     ) async throws -> AgentLoopResult {
         var conversation = initialMessages
@@ -176,12 +179,22 @@ final class AgentLoopEngine {
                 outputRoom = working.outputRoom
             }
             var requestOptions = options
+            if disableToolCallsProvider?() == true {
+                requestOptions.disableToolCalls = true
+            }
+            let targetModel = options.model ?? provider.models.first(where: { $0.id == modelID })
             if let escalated = escalatedOutputLimit {
                 requestOptions.maxOutputTokens = min(escalated, outputRoom ?? escalated)
+            } else if requestOptions.disableToolCalls,
+                      options.maxOutputTokens == nil,
+                      let finalLimit = EffectiveContextLimits.escalatedOutputLimit(
+                          modelMaxOutput: targetModel?.maxOutputTokens,
+                          outputRoom: outputRoom
+                      ) {
+                requestOptions.maxOutputTokens = finalLimit
             }
             // The same limit the request builder puts on the wire, and what a cut-off response
             // to it is raised to: only a default request, only once.
-            let targetModel = options.model ?? provider.models.first(where: { $0.id == modelID })
             let requestedOutputLimit = requestOptions.resolvedMaxOutputTokens(for: targetModel)
             let raisedOutputLimit = escalatedOutputLimit == nil && options.maxOutputTokens == nil
                 ? EffectiveContextLimits.escalatedOutputLimit(modelMaxOutput: targetModel?.maxOutputTokens, outputRoom: outputRoom)
@@ -231,8 +244,7 @@ final class AgentLoopEngine {
                 },
                 onAttemptStarted: { attempt in
                     await observer?.onProviderRequestStarted(providerID: provider.id, modelID: modelID, requestAttempt: attempt)
-                    if var metadata = diagBox.diagnostics?.thinkingMetadata, !metadata.isEmpty {
-                        metadata["requestAttempt"] = String(attempt)
+                    if let metadata = diagBox.diagnostics?.thinkingMetadata, !metadata.isEmpty {
                         await observer?.onProviderThinkingResolved(metadata)
                     }
                 },
@@ -420,34 +432,57 @@ final class AgentLoopEngine {
                 }
             }
 
-            for (index, (_, call)) in orderedToolCalls.enumerated() {
-                try Task.checkCancellation()
-                let signature = "\(call.function.name):\(call.function.arguments)"
-                if signature == lastToolSignature {
-                    consecutiveIdenticalToolCount += 1
-                    if consecutiveIdenticalToolCount >= configuration.consecutiveDuplicateCallLimit {
-                        let error = AgentLoopTerminationReason.repeatedToolCall(
-                            name: call.function.name,
-                            count: consecutiveIdenticalToolCount
-                        )
-                        logs.error("AgentLoop", error.localizedDescription)
-                        throw error
+            let batches = Self.partitionToolCallBatches(orderedToolCalls.map(\.1))
+            var processedCount = 0
+            for batch in batches {
+                for call in batch {
+                    try Task.checkCancellation()
+                    let signature = "\(call.function.name):\(call.function.arguments)"
+                    if signature == lastToolSignature {
+                        consecutiveIdenticalToolCount += 1
+                        if consecutiveIdenticalToolCount >= configuration.consecutiveDuplicateCallLimit {
+                            let error = AgentLoopTerminationReason.repeatedToolCall(
+                                name: call.function.name,
+                                count: consecutiveIdenticalToolCount
+                            )
+                            logs.error("AgentLoop", error.localizedDescription)
+                            throw error
+                        }
+                    } else {
+                        lastToolSignature = signature
+                        consecutiveIdenticalToolCount = 1
                     }
-                } else {
-                    lastToolSignature = signature
-                    consecutiveIdenticalToolCount = 1
                 }
 
-                observer?.onToolExecutionStarted(call: call)
-                let outcome = await toolExecutor(call) { _ in }
-                observer?.onToolExecutionCompleted(call: call, outcome: outcome)
+                for call in batch {
+                    observer?.onToolExecutionStarted(call: call)
+                }
 
-                conversation.append(.tool(callID: call.id, content: outcome.content, resultParts: outcome.resultParts))
+                let outcomes: [ToolExecutionOutcome]
+                if batch.count > 1, let toolBatchExecutor {
+                    let batchOutcomes = await toolBatchExecutor(batch)
+                    outcomes = batchOutcomes.count == batch.count
+                        ? batchOutcomes
+                        : batch.map { _ in ToolExecutionOutcome(content: "{}", isError: true, approvalState: .notRequired, durationMilliseconds: 0) }
+                } else {
+                    var sequentialOutcomes: [ToolExecutionOutcome] = []
+                    sequentialOutcomes.reserveCapacity(batch.count)
+                    for call in batch {
+                        sequentialOutcomes.append(await toolExecutor(call) { _ in })
+                    }
+                    outcomes = sequentialOutcomes
+                }
 
-                // The user ended the turn here: the calls after this one do not run, and the run
+                for (call, outcome) in zip(batch, outcomes) {
+                    observer?.onToolExecutionCompleted(call: call, outcome: outcome)
+                    conversation.append(.tool(callID: call.id, content: outcome.content, resultParts: outcome.resultParts))
+                }
+                processedCount += batch.count
+
+                // The user ended the turn here: the calls after this batch do not run, and the run
                 // finishes without another request.
-                if outcome.endsTurn {
-                    let remaining = orderedToolCalls.dropFirst(index + 1).map(\.1)
+                if outcomes.contains(where: \.endsTurn) {
+                    let remaining = Array(orderedToolCalls.dropFirst(processedCount).map(\.1))
                     if !remaining.isEmpty {
                         try await toolCallCanceller?(remaining)
                         for remCall in remaining {
@@ -464,7 +499,7 @@ final class AgentLoopEngine {
                 if let pendingUserMessagesProvider {
                     let pending = await pendingUserMessagesProvider(.amongToolCalls)
                     if !pending.isEmpty {
-                        let remaining = orderedToolCalls.dropFirst(index + 1).map(\.1)
+                        let remaining = Array(orderedToolCalls.dropFirst(processedCount).map(\.1))
                         if !remaining.isEmpty {
                             try await toolCallCanceller?(remaining)
                             for remCall in remaining {
@@ -480,6 +515,31 @@ final class AgentLoopEngine {
                 }
             }
         }
+    }
+
+    /// Groups contiguous concurrency-safe read-only calls into parallel micro-batches while isolating
+    /// side-effecting, shell, or interactive calls into single-element sequential batches.
+    static func partitionToolCallBatches(_ calls: [ProviderToolCall]) -> [[ProviderToolCall]] {
+        var batches: [[ProviderToolCall]] = []
+        var currentConcurrentBatch: [ProviderToolCall] = []
+
+        func flushConcurrent() {
+            if !currentConcurrentBatch.isEmpty {
+                batches.append(currentConcurrentBatch)
+                currentConcurrentBatch.removeAll(keepingCapacity: true)
+            }
+        }
+
+        for call in calls {
+            if BuiltInToolCatalog.isConcurrencySafe(call.function.name) {
+                currentConcurrentBatch.append(call)
+            } else {
+                flushConcurrent()
+                batches.append([call])
+            }
+        }
+        flushConcurrent()
+        return batches
     }
 
     private func merged(current: String, delta: String) -> String {

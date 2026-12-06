@@ -5,6 +5,13 @@ final class HookRuntime {
     private let trustStore: HookTrustStore
     private let runner: HookCommandRunner
     private let logs: DebugLogStore
+    private var loggedSkipKeys: Set<String> = []
+
+    private func logSkipOnce(key: String, _ message: String) {
+        if loggedSkipKeys.insert(key).inserted {
+            logs.info("Hooks", message)
+        }
+    }
 
     init(
         trustStore: HookTrustStore,
@@ -48,11 +55,11 @@ final class HookRuntime {
 
         for source in sources {
             guard source.isEnabled else {
-                logs.info("Hooks", "Hook source '\(source.name)' is disabled; skipping.")
+                logSkipOnce(key: "\(sessionID)|\(source.name)|disabledSource", "Hook source '\(source.name)' is disabled; skipping.")
                 continue
             }
             guard trustStore.isTrusted(source: source) else {
-                logs.info("Hooks", "Hook source '\(source.name)' is untrusted or definition changed; skipping.")
+                logSkipOnce(key: "\(sessionID)|\(source.name)|\(source.definitionHash)|untrusted", "Hook source '\(source.name)' is untrusted or definition changed; skipping.")
                 continue
             }
 
@@ -83,9 +90,9 @@ final class HookRuntime {
 
                     guard source.isHandlerRunnable(hook: hook) else {
                         if source.isHandlerConfigDisabled(hook: hook) {
-                            logs.info("Hooks", "Handler is disabled by package configuration in '\(source.name)'; skipping.")
+                            logSkipOnce(key: "\(sessionID)|\(source.name)|\(hook.id)|configDisabled", "Handler is disabled by package configuration in '\(source.name)'; skipping.")
                         } else if source.isHandlerUserDisabled(id: hook.id) {
-                            logs.info("Hooks", "Handler disabled by user in source '\(source.name)' for event '\(eventName.rawValue)'; skipping.")
+                            logSkipOnce(key: "\(sessionID)|\(source.name)|\(hook.id)|userDisabled", "Handler disabled by user in source '\(source.name)' for event '\(eventName.rawValue)'; skipping.")
                         }
                         continue
                     }

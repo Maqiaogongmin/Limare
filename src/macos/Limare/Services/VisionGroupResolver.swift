@@ -146,6 +146,7 @@ final class VisionGroupResolver {
         mimeType: String,
         customPrompt: String? = nil,
         seed: Int = 0,
+        conversationID: UUID? = nil,
         onAttempt: (@MainActor (VisionAttempt) -> Void)? = nil
     ) async throws -> VisionOutcome {
         let candidateList = candidates(seed: seed)
@@ -177,7 +178,8 @@ final class VisionGroupResolver {
                     candidate: candidate,
                     imageData: imageData,
                     mimeType: mimeType,
-                    instruction: instruction
+                    instruction: instruction,
+                    conversationID: conversationID
                 )
                 let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !trimmed.isEmpty else {
@@ -218,7 +220,8 @@ final class VisionGroupResolver {
         candidate: (provider: ProviderConfiguration, modelID: String, entryId: String),
         imageData: Data,
         mimeType: String,
-        instruction: String
+        instruction: String,
+        conversationID: UUID? = nil
     ) async throws -> String {
         guard let model = candidate.provider.models.first(where: { $0.id == candidate.modelID }),
               model.modality?.contains(.imageInput) == true else {
@@ -267,7 +270,8 @@ final class VisionGroupResolver {
             thinkingLevel: .off,
             maxOutputTokens: 2048,
             model: model,
-            usageKind: .vision
+            usageKind: .vision,
+            conversationID: conversationID
         )
 
         let client = self.client

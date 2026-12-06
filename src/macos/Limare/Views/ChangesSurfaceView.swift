@@ -28,6 +28,15 @@ struct ChangesSurfaceView: View {
                                 .font(.caption).foregroundStyle(.secondary)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .padding(.horizontal, AppSpacing.medium)
+                        } else if let ws = window.files.rootURL,
+                                  GitReviewService.canonical(root) != GitReviewService.canonical(ws) {
+                            Label(root.lastPathComponent, systemImage: "arrow.triangle.branch")
+                                .font(.caption).foregroundStyle(.secondary)
+                                .lineLimit(1).truncationMode(.middle)
+                                .help(root.path)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.horizontal, AppSpacing.medium)
+                                .padding(.top, AppSpacing.xSmall)
                         }
                         ChangesHeader(store: store, root: root, snapshot: snapshot)
                         rule
@@ -103,7 +112,12 @@ struct ChangesSurfaceView: View {
             file: file,
             onBack: onBack,
             onOpenInFiles: file.status == .deleted || file.pathIsLossy ? nil : {
-                window.previewWorkspaceFile(root.appendingPathComponent(file.path))
+                let url = root.appendingPathComponent(file.path)
+                let isInside = window.files.rootURL.map {
+                    WorkspacePathResolver.isInsideWorkspace(url.standardizedFileURL.resolvingSymlinksInPath(), workspaceURL: $0)
+                } ?? false
+                if isInside { window.previewWorkspaceFile(url) }
+                else { window.previewExternalFile(url) }
             }
         )
         .id(file.path)

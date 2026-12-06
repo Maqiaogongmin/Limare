@@ -228,12 +228,16 @@ final class GitReviewStore {
             guard generation == bindingGeneration else { return }
             switch location {
             case .unavailable(let why):
-                availability = .unavailable(why)
+                let nextAvailability: Availability = .unavailable(why)
+                let changed = availability != nextAvailability
+                availability = nextAvailability
                 snapshot = nil
                 selectedPath = nil
                 patch = nil
                 refreshError = nil
-                log?("Changes locate: unavailable")
+                if changed {
+                    log?("Changes locate: unavailable")
+                }
                 return
             case .repository(let found):
                 availability = .repository(root: found)

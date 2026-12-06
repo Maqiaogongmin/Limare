@@ -82,7 +82,7 @@ enum ThinkingRuleResolver {
 
         // DeepSeek's official V4 API requires all previous reasoning when tools are present.
         if ctx.isDeepSeekOfficial {
-            for model in ["deepseek-flash", "deepseek-v4-pro"] {
+            for model in Self.deepSeekV4OfficialModels {
                 rules.append(ThinkingRule(
                     kind: .officialVendor,
                     scope: .modelPattern(model),
@@ -324,6 +324,12 @@ enum ThinkingRuleResolver {
 
     // MARK: - Effort & Budget Helpers
 
+    static let deepSeekV4OfficialModels: [String] = ["deepseek-flash", "deepseek-v4-pro"]
+
+    static func isDeepSeekV4OfficialModel(_ modelID: String) -> Bool {
+        deepSeekV4OfficialModels.contains(modelID.lowercased())
+    }
+
     static func wireEffort(for level: ThinkingLevel) -> String {
         switch level {
         case .off: "none"
@@ -357,7 +363,7 @@ enum ThinkingRuleResolver {
             || lid.contains("seed-") || lid.contains("doubao") {
             return nil // No documented true-off action; minimal must stay a positive tier.
         }
-        if base.isEmpty || base.contains("api.openai.com") {
+        if base.isEmpty || ProviderConfiguration.isOfficialOpenAIEndpoint(baseURL) {
             return "none"
         }
         return nil

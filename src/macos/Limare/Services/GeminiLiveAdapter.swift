@@ -1,7 +1,7 @@
 import Foundation
 
 public enum GeminiLiveAdapter {
-    public static let defaultVoice = "Puck"
+    public static let defaultVoice = "Aoede"
     public static let bidiWebSocketPath = "/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
 
     public static func webSocketURL(for provider: ProviderConfiguration) throws -> URL {

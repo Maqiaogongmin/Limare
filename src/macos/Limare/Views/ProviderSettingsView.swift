@@ -1157,8 +1157,8 @@ public struct ModelInspectorSheet: View {
             .font(.system(size: 9, weight: .medium))
             .padding(.horizontal, 4)
             .padding(.vertical, 1)
-            .background(prov == .inferred ? Color.orange.opacity(0.12) : (prov == .userOverride ? Color.primary.opacity(0.12) : AppColors.surfaceSecondary))
-            .foregroundStyle(prov == .inferred ? Color.orange : (prov == .userOverride ? Color.primary : AppColors.textSecondary))
+            .background(prov == .inferred ? AppColors.statusWarning.opacity(0.12) : (prov == .userOverride ? Color.primary.opacity(0.12) : AppColors.surfaceSecondary))
+            .foregroundStyle(prov == .inferred ? AppColors.statusWarning : (prov == .userOverride ? Color.primary : AppColors.textSecondary))
             .clipShape(RoundedRectangle(cornerRadius: AppRadius.small))
     }
 

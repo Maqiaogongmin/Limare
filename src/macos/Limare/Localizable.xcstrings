@@ -1400,6 +1400,16 @@
         }
       }
     },
+    "%llds · %lld tools · %lld turns" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$llds · %2$lld 工具 · %3$lld 轮"
+          }
+        }
+      }
+    },
     "'%@' is a reserved header name managed by Harness." : {
       "localizations" : {
         "zh-Hans" : {
@@ -2125,6 +2135,16 @@
         }
       }
     },
+    "Active · %lld" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "进行中 · %lld"
+          }
+        }
+      }
+    },
     "Add" : {
       "localizations" : {
         "zh-Hans" : {
@@ -2742,12 +2762,12 @@
         }
       }
     },
-    "Allow Limare to CONTROL this App for the current conversation. It can then send keyboard and mouse events to it until the conversation ends." : {
+    "Allow Limare to send keyboard and mouse events to this app? You can revoke this anytime in Settings → Permissions." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "允许 Limare 在当前对话中控制此应用。在对话结束前，它可以向该应用发送键盘和鼠标事件。"
+            "value" : "允许 Limare 操作此应用的键盘和鼠标吗？随时可在「设置 → 权限」中撤销。"
           }
         }
       }
@@ -2811,6 +2831,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "已允许"
+          }
+        }
+      }
+    },
+    "Allowed Computer Use Apps" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已允许电脑控制的应用"
           }
         }
       }
@@ -4600,6 +4630,16 @@
         }
       }
     },
+    "Changed files: %@" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已修改文件：%@"
+          }
+        }
+      }
+    },
     "Changed: %@" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -5311,6 +5351,16 @@
         }
       }
     },
+    "Coding" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "编码"
+          }
+        }
+      }
+    },
     "Collapse Composer" : {
       "localizations" : {
         "zh-Hans" : {
@@ -5898,6 +5948,16 @@
         }
       }
     },
+    "Confirm Delete" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "确认删除"
+          }
+        }
+      }
+    },
     "Confirm the detached HEAD before removing this worktree." : {
       "extractionState" : "stale",
       "localizations" : {
@@ -6415,6 +6475,16 @@
         }
       }
     },
+    "Continue this subtask" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "继续此子任务"
+          }
+        }
+      }
+    },
     "Controls code blocks, source views and diff/code-oriented surfaces." : {
       "extractionState" : "stale",
       "localizations" : {
@@ -6506,6 +6576,18 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "对话已压缩 · 节省了 %@ tokens"
+          }
+        }
+      }
+    },
+    "Conversation compacted · summary ~%@ tokens" : {
+      "comment" : "Remote Access page (RemoteWeb)",
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已压缩对话 · 摘要约 %@ tokens"
           }
         }
       }
@@ -6665,6 +6747,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "复制配置"
+          }
+        }
+      }
+    },
+    "Copy Conversation ID" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "复制会话 ID"
           }
         }
       }
@@ -7785,6 +7877,16 @@
         }
       }
     },
+    "Delegated goal" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "委派目标"
+          }
+        }
+      }
+    },
     "Delete" : {
       "localizations" : {
         "zh-Hans" : {
@@ -8089,6 +8191,16 @@
         }
       }
     },
+    "Delete Task" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "删除任务"
+          }
+        }
+      }
+    },
     "Delete Task…" : {
       "localizations" : {
         "zh-Hans" : {
@@ -8206,6 +8318,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "删除定时任务“%@”"
+          }
+        }
+      }
+    },
+    "Delete subtask" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "删除子任务"
           }
         }
       }
@@ -9210,6 +9332,16 @@
         }
       }
     },
+    "Enter an instruction to continue this subtask…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "输入指令继续此子任务…"
+          }
+        }
+      }
+    },
     "Enter the credential for this explicit generic bearer connection in Limare's secure UI." : {
       "localizations" : {
         "zh-Hans" : {
@@ -9710,6 +9842,16 @@
         }
       }
     },
+    "Failed to fetch catalog: %@" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "获取目录失败：%@"
+          }
+        }
+      }
+    },
     "Failed to initialize live audio converter." : {
       "localizations" : {
         "zh-Hans" : {
@@ -10178,6 +10320,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "已结束（%lld）"
+          }
+        }
+      }
+    },
+    "Finished · %lld" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已结束 · %lld"
           }
         }
       }
@@ -12494,12 +12646,18 @@
         }
       }
     },
-    "Loaded four official Kimi models (2026-10-08). Account access requires Quick Test; catalog loading does not verify it." : {
+    "Loaded %lld official Kimi models (%@). Account access requires Quick Test; catalog loading does not verify it." : {
       "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Loaded %1$lld official Kimi models (%2$@). Account access requires Quick Test; catalog loading does not verify it."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "已载入四个官方 Kimi 模型（2026-10-08）。账户权限需要通过快速测试验证；载入目录并不验证权限。"
+            "value" : "已载入 %1$lld 个官方 Kimi 模型（%2$@）。账户权限需要通过快速测试验证；载入目录并不验证权限。"
           }
         }
       }
@@ -13900,6 +14058,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "更多模型操作"
+          }
+        }
+      }
+    },
+    "More actions" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "更多操作"
           }
         }
       }
@@ -15468,6 +15636,16 @@
         }
       }
     },
+    "No subagent tasks in this conversation." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "当前会话没有子代理任务。"
+          }
+        }
+      }
+    },
     "No supported Quick Tests for this model yet." : {
       "localizations" : {
         "zh-Hans" : {
@@ -16148,6 +16326,16 @@
         }
       }
     },
+    "Open Subagents in Work Surface" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在工作台打开子代理"
+          }
+        }
+      }
+    },
     "Open System Settings" : {
       "localizations" : {
         "zh-Hans" : {
@@ -16298,6 +16486,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "在新窗口中打开"
+          }
+        }
+      }
+    },
+    "Open items: %@" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未决事项：%@"
           }
         }
       }
@@ -16468,6 +16666,18 @@
         }
       }
     },
+    "Original transcript about %@ tokens; compacted summary about %@ tokens. Full history is preserved." : {
+      "comment" : "Remote Access page (RemoteWeb)",
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "原始对话约 %1$@ tokens，压缩后约 %2$@ tokens。完整聊天记录已保留。"
+          }
+        }
+      }
+    },
     "Other" : {
       "localizations" : {
         "zh-Hans" : {
@@ -16624,6 +16834,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "包根目录"
+          }
+        }
+      }
+    },
+    "Partial result" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "部分结果"
           }
         }
       }
@@ -17585,6 +17805,16 @@
         }
       }
     },
+    "Provider stream timed out after %lld seconds without output." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "服务商流式输出超过 %lld 秒无响应，已超时。"
+          }
+        }
+      }
+    },
     "Provider unavailable." : {
       "localizations" : {
         "zh-Hans" : {
@@ -17855,6 +18085,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "读取于 %@"
+          }
+        }
+      }
+    },
+    "Read conversation" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "读取会话"
           }
         }
       }
@@ -19018,6 +19258,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "重新扫描技能、重载钩子并重新连接已启用的 MCP 服务"
+          }
+        }
+      }
+    },
+    "Research" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "研究"
           }
         }
       }
@@ -20519,6 +20769,16 @@
         }
       }
     },
+    "Send an instruction to steer this subtask…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "追加指令引导当前运行中的子任务…"
+          }
+        }
+      }
+    },
     "Send delegated text to %@ / %@" : {
       "localizations" : {
         "en" : {
@@ -21531,7 +21791,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "插入"
+            "value" : "引导"
           }
         }
       }
@@ -21647,6 +21907,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "停止恢复：已恢复的文件保持现状，其余文件不再恢复，消息保留"
+          }
+        }
+      }
+    },
+    "Stop subtask" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "停止子任务"
           }
         }
       }
@@ -21787,12 +22057,32 @@
         }
       }
     },
+    "Subagents" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "子代理"
+          }
+        }
+      }
+    },
     "Subagents (%lld)" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "子代理（%lld）"
+          }
+        }
+      }
+    },
+    "Subagents · %lld running" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "子代理 · %lld 运行中"
           }
         }
       }
@@ -25203,6 +25493,16 @@
         }
       }
     },
+    "Tool call failed: %@" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "工具调用失败：%@"
+          }
+        }
+      }
+    },
     "Tool prompts: %@" : {
       "localizations" : {
         "zh-Hans" : {
@@ -26419,6 +26719,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "查看运行详情"
+          }
+        }
+      }
+    },
+    "View ↗" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "查看 ↗"
           }
         }
       }

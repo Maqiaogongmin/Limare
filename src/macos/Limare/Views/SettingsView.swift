@@ -14,18 +14,12 @@ struct SettingsDetailView: View {
                 UsageSettingsView()
             case .settingsExtensions:
                 ExtensionsSettingsView()
-            case .settingsSkills:
-                SkillsSettingsView()
             case .settingsSoul:
                 SoulSettingsView()
             case .settingsVoice:
                 VoiceSettingsView()
             case .settingsArchived:
                 ArchivedConversationsSettingsView()
-            case .settingsMCP:
-                MCPSettingsView()
-            case .settingsHooks:
-                HooksSettingsView()
             case .settingsPermissions:
                 PermissionSettingsView()
             case .settingsRemoteAccess:

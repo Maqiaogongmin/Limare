@@ -218,10 +218,10 @@ enum RemoteProjection {
             if let defaultLabel = state.menuGroupDefaultLabel {
                 options.append(.init(level: nil, label: defaultLabel, isSelected: state.requestedOverride == nil))
             }
-            options += ThinkingLevel.allCases.map { .init(level: $0.rawValue, label: $0.displayName, isSelected: state.requestedOverride == $0) }
+            options += state.availableLevels.map { .init(level: $0.rawValue, label: $0.displayName, isSelected: state.requestedOverride == $0) }
         } else {
             let offSelected = state.requestedOverride == .off || (state.requestedOverride == nil && state.effectiveLevel == .off)
-            options.append(.init(level: ThinkingLevel.off.rawValue, label: ThinkingLevel.off.displayName, isSelected: offSelected))
+            options.append(.init(level: ThinkingLevel.off.rawValue, label: state.offLabel, isSelected: offSelected))
             options += state.availableLevels.filter { $0 != .off }
                 .map { .init(level: $0.rawValue, label: $0.displayName, isSelected: state.requestedOverride == $0) }
         }

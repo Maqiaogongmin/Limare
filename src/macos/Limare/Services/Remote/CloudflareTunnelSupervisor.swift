@@ -42,6 +42,8 @@ final class CloudflareTunnelSupervisor {
     @ObservationIgnored private var exitTimes: [Date] = []
     @ObservationIgnored private var restartTask: Task<Void, Never>?
     @ObservationIgnored private var lastErrorLine: String?
+    @ObservationIgnored private var lastLoggedErrorAt: Date?
+    @ObservationIgnored private var suppressedErrorCount = 0
 
     init(
         executableURL: URL,
@@ -97,6 +99,8 @@ final class CloudflareTunnelSupervisor {
 
     private func launch() {
         guard let token, !isStopping else { return }
+        lastLoggedErrorAt = nil
+        suppressedErrorCount = 0
         status = .starting
         let process = Process()
         process.executableURL = executableURL
@@ -150,11 +154,25 @@ final class CloudflareTunnelSupervisor {
             if line.contains("Registered tunnel connection") {
                 status = .connected
                 lastError = nil
+                lastLoggedErrorAt = nil
+                suppressedErrorCount = 0
+            } else if line.contains(" ERR "),
+                      line.contains("Failed to refresh feature selector")
+                          || line.contains("Failed to fetch features, default to disable") {
+                continue
             } else if line.contains(" ERR ") || line.contains(" FTL ") {
                 let clean = SecretMasker.redact(String(line), secrets: secrets)
                 lastErrorLine = clean
                 lastError = Self.message(of: clean)
-                logs.error("Remote", "cloudflared: \(clean)", masking: secrets)
+                let now = Date()
+                if line.contains(" FTL ") || lastLoggedErrorAt.map({ now.timeIntervalSince($0) >= 60 }) ?? true {
+                    let suffix = suppressedErrorCount > 0 ? " (suppressed \(suppressedErrorCount) similar errors)" : ""
+                    suppressedErrorCount = 0
+                    lastLoggedErrorAt = now
+                    logs.error("Remote", "cloudflared: \(clean)\(suffix)", masking: secrets)
+                } else {
+                    suppressedErrorCount += 1
+                }
             }
         }
     }

@@ -15,7 +15,7 @@ enum UserMessageNavigatorModel {
 
     static func entries(from messages: [ChatMessage]) -> [Entry] {
         messages.compactMap { message in
-            guard message.role == .user else { return nil }
+            guard message.isUserPrompt else { return nil }
             let preview = previewText(for: message)
             guard !preview.isEmpty else { return nil }
             return Entry(id: message.id, preview: preview)
@@ -40,10 +40,10 @@ enum UserMessageNavigatorModel {
     static func activeEntryID(visibleIDs: [UUID], messages: [ChatMessage]) -> UUID? {
         let visible = Set(visibleIDs)
         guard let topIndex = messages.firstIndex(where: { visible.contains($0.id) }) else { return nil }
-        if let owner = messages[...topIndex].last(where: { $0.role == .user }) {
+        if let owner = messages[...topIndex].last(where: \.isUserPrompt) {
             return owner.id
         }
-        return messages.first(where: { $0.role == .user })?.id
+        return messages.first(where: \.isUserPrompt)?.id
     }
 
     /// The entry `step` positions away from `activeID`, clamped to the list; `nil` when already at

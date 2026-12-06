@@ -73,7 +73,11 @@ public actor ComputerUseTargetStore {
             $0.bundleID.caseInsensitiveCompare(canonical) == .orderedSame && $0.isRunning && ($0.pid ?? 0) > 0
         }
         guard !matches.isEmpty else {
-            throw ComputerUseDriverError.targetNotFound(detail: "targetNotRunning: \(bundleID). Use explicit launch_app first.")
+            if await driver.installedApplicationName(bundleID: canonical) != nil {
+                throw ComputerUseDriverError.targetNotFound(detail: "targetNotRunning: \(bundleID). Use explicit launch_app first.")
+            } else {
+                throw ComputerUseDriverError.targetNotFound(detail: "targetNotRunning: \(bundleID) (not installed on this Mac). Use list_apps to find the correct bundle_id.")
+            }
         }
         guard matches.count == 1 else {
             throw ComputerUseDriverError.targetAmbiguous(detail: "Multiple live processes for \(bundleID)")
@@ -89,10 +93,19 @@ public actor ComputerUseTargetStore {
                                  conversationID: String, runID: String) throws -> WindowTarget {
         let valid = Self.usableWindows(windows, pid: pid)
         guard !valid.isEmpty else {
+            let offScreen = windows.filter {
+                $0.pid == pid && $0.bounds.width > 10 && $0.bounds.height > 10
+                    && ($0.layer == nil || $0.layer == 0) && $0.isOnScreen == false
+            }
+            if !offScreen.isEmpty {
+                throw ComputerUseDriverError.targetNotFound(
+                    detail: "targetNotFound: \(bundleID) is running with window(s) \(offScreen.map(\.windowID)) currently not on screen. Restore a window onto the current desktop and retry."
+                )
+            }
             throw ComputerUseDriverError.targetNotFound(detail: "targetNotFound: \(bundleID) is running but has no window of its own on screen (an Open/Save panel belongs to another process). launch_app(target_app) asks a running app to open its window; if it still has none, ask the user to open one.")
         }
         guard valid.count == 1 else {
-            throw ComputerUseDriverError.targetAmbiguous(detail: "targetAmbiguous: \(valid.map(\.windowID))")
+            throw ComputerUseDriverError.targetAmbiguous(detail: "targetAmbiguous: \(valid.map(\.windowID)). Use list_windows, then capture with target_app and window_id.")
         }
         let window = valid[0]
         let target = WindowTarget(bundleID: bundleID, pid: pid, windowID: window.windowID, title: window.title)
@@ -110,8 +123,9 @@ public actor ComputerUseTargetStore {
             try await driver.listWindows(pid: pid).filter { (windowID == nil || $0.windowID == windowID) && (preferredTitle == nil || ($0.title ?? "").localizedCaseInsensitiveContains(preferredTitle!)) }
         }
         var windows = try await candidates()
-        // A just-launched app may need a moment to put its window on screen.
-        for _ in 0..<6 where Self.usableWindows(windows, pid: pid).isEmpty {
+        // A window on another Space or a destroyed target cannot be fixed by polling.
+        for _ in 0..<6 {
+            guard windows.isEmpty, windowID == nil, requiredPID == nil else { break }
             try await Task.sleep(for: .milliseconds(500))
             windows = try await candidates()
         }

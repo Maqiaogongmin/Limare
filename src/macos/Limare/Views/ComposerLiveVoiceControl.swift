@@ -8,8 +8,6 @@ struct ComposerLiveVoiceButton: View {
     @Environment(WindowSession.self) private var window
     @State private var showingSetupHint = false
 
-    private static let brandTeal = Color(red: 0x00 / 255.0, green: 0xB6 / 255.0, blue: 0x99 / 255.0)
-
     private var liveVoice: LiveVoiceSessionStore { appState.liveVoice }
 
     private var projectID: UUID? {
@@ -50,7 +48,7 @@ struct ComposerLiveVoiceButton: View {
                 VStack(alignment: .leading, spacing: AppSpacing.xSmall) {
                     Text("No Live Voice Service Ready")
                         .font(.caption.weight(.semibold))
-                    Text("Add a Gemini Live, OpenAI Realtime, GPT-Live, xAI Grok Voice, or Qwen Omni Realtime service in Voice Settings.")
+                    Text("Add a Live Voice service in Voice Settings.")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)

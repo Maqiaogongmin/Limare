@@ -9,6 +9,7 @@ final class ComputerUseAppAuthorizationStore {
     @ObservationIgnored
     private var grants: [String: ComputerUseAppAuthorizationState] = [:]
 
+    private(set) var persistentAllowedBundleIDs: Set<String> = []
     private(set) var pendingApproval: ComputerUseAppApprovalPending?
 
     private struct QueuedAppApproval {
@@ -23,12 +24,31 @@ final class ComputerUseAppAuthorizationStore {
     @ObservationIgnored
     private let logs: DebugLogStore?
 
+    @ObservationIgnored
+    private let defaults: UserDefaults?
+
+    @ObservationIgnored
+    private let defaultsKey: String
+
     /// Whether the conversation's live run is an unattended scheduled run; set by the composition
     /// root. Such a run never queues an App authorization request.
     @ObservationIgnored var isUnattendedConversation: ((UUID) -> Bool)?
 
-    init(logs: DebugLogStore? = nil) {
+    /// Whether global PermissionMode is `.fullAccess`; set by the composition root.
+    /// Non-sensitive apps bypass interactive per-app confirmation in Full Access mode.
+    @ObservationIgnored var isFullAccess: (() -> Bool)?
+
+    init(
+        logs: DebugLogStore? = nil,
+        defaults: UserDefaults? = nil,
+        defaultsKey: String = "computerUse.allowedBundleIDs"
+    ) {
         self.logs = logs
+        self.defaults = defaults
+        self.defaultsKey = defaultsKey
+        if let stored = defaults?.stringArray(forKey: defaultsKey) {
+            self.persistentAllowedBundleIDs = Set(stored.map { $0.lowercased() })
+        }
     }
 
     private func makeKey(conversationID: UUID, bundleID: String) -> String {
@@ -38,6 +58,15 @@ final class ComputerUseAppAuthorizationStore {
     /// Queries the current authorization status for a conversation × bundleID pair.
     func authorizationStatus(conversationID: UUID, bundleID: String) -> ComputerUseAppAuthorizationState {
         let key = makeKey(conversationID: conversationID, bundleID: bundleID)
+        if grants[key] == .blockedForConversation {
+            return .blockedForConversation
+        }
+        if isFullAccess?() == true {
+            return .allowedForConversation
+        }
+        if persistentAllowedBundleIDs.contains(bundleID.lowercased()) {
+            return .allowedForConversation
+        }
         return grants[key] ?? .unknown
     }
 
@@ -119,6 +148,10 @@ final class ComputerUseAppAuthorizationStore {
         }
         let item = approvalQueue.remove(at: index)
         let resolvedState: ComputerUseAppAuthorizationState = approved ? .allowedForConversation : .blockedForConversation
+        if approved {
+            persistentAllowedBundleIDs.insert(item.pending.bundleID.lowercased())
+            defaults?.set(Array(persistentAllowedBundleIDs).sorted(), forKey: defaultsKey)
+        }
         setAuthorizationStatus(
             conversationID: item.pending.conversationID,
             bundleID: item.pending.bundleID,
@@ -127,6 +160,16 @@ final class ComputerUseAppAuthorizationStore {
         let resolution: ComputerUseAppApprovalResolution = approved ? .allowedForConversation : .blockedForConversation
         item.continuation.resume(returning: resolution)
         presentNextApproval()
+    }
+
+    /// Revokes a previously persisted per-app authorization.
+    func revokePersistentApp(_ bundleID: String) {
+        let normalized = bundleID.lowercased()
+        persistentAllowedBundleIDs.remove(normalized)
+        defaults?.set(Array(persistentAllowedBundleIDs).sorted(), forKey: defaultsKey)
+        let suffix = ":\(normalized)"
+        grants = grants.filter { !($0.key.hasSuffix(suffix) && $0.value == .allowedForConversation) }
+        logs?.info("ComputerUse", "Revoked persistent App authorization for [\(bundleID)].")
     }
 
     /// Resolves the currently presented Layer-2 approval decision.

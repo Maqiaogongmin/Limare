@@ -285,7 +285,7 @@ struct VoiceServiceDetailView: View {
     private var connectionSection: some View {
         SettingsSection(title: "Connection") {
             FormField("Name") {
-                TextField("e.g. Fish Audio", text: $draft.name)
+                TextField("e.g. My Voice Service", text: $draft.name)
                     .settingsFieldWell()
             }
 
@@ -355,11 +355,12 @@ struct VoiceServiceDetailView: View {
             }
 
             FormField("Language") {
-                inlineSelectField(
-                    kind: .language,
-                    selectedText: draft.language.displayName
+                InlineSelectField(
+                    isOpen: openDropdown == .language,
+                    selectedText: draft.language.displayName,
+                    onToggle: { openDropdown = openDropdown == .language ? nil : .language }
                 ) {
-                    dropdownPanel(maxHeight: 180) {
+                    InlineDropdownPanel(maxHeight: 180) {
                         ForEach(LiveVoiceLanguage.allCases, id: \.self) { lang in
                             InlineDropdownOptionRow(
                                 title: lang.displayName,
@@ -402,14 +403,15 @@ struct VoiceServiceDetailView: View {
                     .buttonStyle(.settingsOutline)
                 }
             }) {
-                if liveSpec.protocolKind == .openAIRealtime || liveSpec.protocolKind == .openAIGPTLive || draft.presetID == nil {
+                if draft.presetID == "openai" || draft.presetID == nil {
                     FormField("Protocol", caption: "\(liveSpec.protocolKind.protocolSummary)") {
-                        inlineSelectField(
-                            kind: .liveProtocol,
-                            selectedText: liveSpec.protocolKind.displayName
+                        InlineSelectField(
+                            isOpen: openDropdown == .liveProtocol,
+                            selectedText: liveSpec.protocolKind.displayName,
+                            onToggle: { openDropdown = openDropdown == .liveProtocol ? nil : .liveProtocol }
                         ) {
-                            dropdownPanel(maxHeight: 160) {
-                                ForEach(liveProtocolChoices(for: liveSpec), id: \.self) { proto in
+                            InlineDropdownPanel(maxHeight: 160) {
+                                ForEach(liveProtocolChoices(), id: \.self) { proto in
                                     InlineDropdownOptionRow(
                                         title: proto.displayName,
                                         isSelected: liveSpec.protocolKind == proto
@@ -434,7 +436,7 @@ struct VoiceServiceDetailView: View {
                             text: $draft.selectedLiveModel,
                             chevronHelp: String(localized: "Available Live models")
                         ) {
-                            dropdownPanel(maxHeight: 170) {
+                            InlineDropdownPanel(maxHeight: 170) {
                                 ForEach(modelOptions, id: \.self) { modelID in
                                     InlineDropdownOptionRow(
                                         title: modelID,
@@ -521,8 +523,8 @@ struct VoiceServiceDetailView: View {
         }
     }
 
-    private func liveProtocolChoices(for spec: DeclarativeLiveSpec) -> [LiveVoiceProtocol] {
-        if draft.presetID == "openai" || spec.protocolKind == .openAIRealtime || spec.protocolKind == .openAIGPTLive {
+    private func liveProtocolChoices() -> [LiveVoiceProtocol] {
+        if draft.presetID == "openai" {
             return [.openAIRealtime, .openAIGPTLive]
         }
         return LiveVoiceProtocol.allCases
@@ -549,9 +551,6 @@ struct VoiceServiceDetailView: View {
                     Button(isActiveASR ? "Using Input" : "Use Input") {
                         let nextID: UUID? = isActiveASR ? nil : profile.id
                         store.setActiveASR(id: nextID)
-                        if nextID != nil {
-                            appState.modelGroups.voiceInputGroupId = nil
-                        }
                     }
                     .buttonStyle(.settingsOutline)
                 }
@@ -565,7 +564,7 @@ struct VoiceServiceDetailView: View {
                                 text: $draft.selectedASRModel,
                                 chevronHelp: String(localized: "Available ASR models")
                             ) {
-                                dropdownPanel(maxHeight: 160) {
+                                InlineDropdownPanel(maxHeight: 160) {
                                     ForEach(modelOptions, id: \.self) { modelID in
                                         InlineDropdownOptionRow(
                                             title: modelID,
@@ -637,9 +636,6 @@ struct VoiceServiceDetailView: View {
                     Button(isActiveTTS ? "Using Output" : "Use Output") {
                         let nextID: UUID? = isActiveTTS ? nil : profile.id
                         store.setActiveTTS(id: nextID)
-                        if nextID != nil {
-                            appState.modelGroups.voiceOutputGroupId = nil
-                        }
                     }
                     .buttonStyle(.settingsOutline)
                 }
@@ -653,7 +649,7 @@ struct VoiceServiceDetailView: View {
                                 text: $draft.selectedTTSModel,
                                 chevronHelp: String(localized: "Available TTS models")
                             ) {
-                                dropdownPanel(maxHeight: 160) {
+                                InlineDropdownPanel(maxHeight: 160) {
                                     ForEach(modelOptions, id: \.self) { modelID in
                                         InlineDropdownOptionRow(
                                             title: modelID,
@@ -732,11 +728,12 @@ struct VoiceServiceDetailView: View {
             let isNoCredentialMode = draft.credentialSource == .none
             FormField("Auth Scheme") {
                 HStack(spacing: AppSpacing.small) {
-                    inlineSelectField(
-                        kind: .authScheme,
-                        selectedText: authKind.displayName
+                    InlineSelectField(
+                        isOpen: openDropdown == .authScheme,
+                        selectedText: authKind.displayName,
+                        onToggle: { openDropdown = openDropdown == .authScheme ? nil : .authScheme }
                     ) {
-                        dropdownPanel(maxHeight: 150) {
+                        InlineDropdownPanel(maxHeight: 150) {
                             ForEach(AuthKind.allCases, id: \.self) { kind in
                                 InlineDropdownOptionRow(
                                     title: kind.displayName,
@@ -752,7 +749,7 @@ struct VoiceServiceDetailView: View {
                     .opacity(isNoCredentialMode ? 0.55 : 1)
 
                     if authKind == .header && !isNoCredentialMode {
-                        TextField("Header Name (e.g. xi-api-key)", text: $customAuthHeaderName)
+                        TextField("Header Name (e.g. x-api-key)", text: $customAuthHeaderName)
                             .settingsFieldWell()
                             .onChange(of: customAuthHeaderName) { _, newValue in
                                 draft.authScheme = .header(name: newValue)
@@ -816,11 +813,12 @@ struct VoiceServiceDetailView: View {
             )
         } else {
             FormField("Provider") {
-                inlineSelectField(
-                    kind: .provider,
-                    selectedText: currentLabel
+                InlineSelectField(
+                    isOpen: openDropdown == .provider,
+                    selectedText: currentLabel,
+                    onToggle: { openDropdown = openDropdown == .provider ? nil : .provider }
                 ) {
-                    dropdownPanel(maxHeight: 180) {
+                    InlineDropdownPanel(maxHeight: 180) {
                         ForEach(eligibleProviders) { provider in
                             let title = provider.name.isEmpty ? provider.baseURL : provider.name
                             InlineDropdownOptionRow(
@@ -924,6 +922,7 @@ struct VoiceServiceDetailView: View {
                     previewDraft.selectedLiveVoice = voiceID
                     _ = try await appState.liveVoice.testVoice(draft: previewDraft, pendingAPIKey: keySnapshot)
                 },
+                logs: appState.logs,
                 onSelect: { id, label in
                     draft.selectedLiveVoice = id
                     draft.selectedLiveVoiceLabel = label
@@ -953,6 +952,7 @@ struct VoiceServiceDetailView: View {
                 currentVoiceID: draft.effectiveVoice,
                 ttsFallbackSpec: ttsSpec,
                 livePreviewHandler: nil,
+                logs: appState.logs,
                 onSelect: { id, label in
                     draft.selectedVoice = id
                     draft.selectedVoiceLabel = label
@@ -1021,47 +1021,6 @@ struct VoiceServiceDetailView: View {
         .help("Fetch available models from service")
     }
 
-    private func inlineSelectField<DropdownContent: View>(
-        kind: DropdownKind,
-        selectedText: String,
-        @ViewBuilder dropdown: () -> DropdownContent
-    ) -> some View {
-        let isOpen = openDropdown == kind
-        let shape = RoundedRectangle(cornerRadius: AppRadius.row, style: .continuous)
-
-        return Button {
-            openDropdown = isOpen ? nil : kind
-        } label: {
-            HStack(spacing: AppSpacing.xSmall) {
-                Text(selectedText)
-                    .font(AppTypography.interface)
-                    .foregroundStyle(AppColors.textPrimary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                Spacer(minLength: 0)
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundStyle(isOpen ? AppColors.textPrimary : AppColors.textSecondary)
-                    .rotationEffect(.degrees(isOpen ? 180 : 0))
-            }
-            .padding(.horizontal, AppSpacing.small)
-            .frame(height: 28)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(shape.fill(isOpen ? AppColors.workSurface : Color.primary.opacity(0.04)))
-            .overlay(shape.strokeBorder(isOpen ? Color.accentColor : Color.clear, lineWidth: 1))
-            .contentShape(shape)
-        }
-        .buttonStyle(.plain)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .overlay(alignment: .topLeading) {
-            if isOpen {
-                dropdown()
-                    .frame(maxWidth: .infinity)
-                    .offset(y: 32)
-            }
-        }
-    }
-
     private func inlineComboField<DropdownContent: View>(
         kind: DropdownKind,
         prompt: String,
@@ -1102,29 +1061,6 @@ struct VoiceServiceDetailView: View {
                     .offset(y: 32)
             }
         }
-    }
-
-    private func dropdownPanel<Content: View>(
-        maxHeight: CGFloat,
-        @ViewBuilder content: () -> Content
-    ) -> some View {
-        let shape = RoundedRectangle(cornerRadius: AppRadius.card + 1, style: .continuous)
-        return ScrollView {
-            LazyVStack(alignment: .leading, spacing: 1) {
-                content()
-            }
-            .padding(4)
-        }
-        .frame(maxHeight: maxHeight)
-        .fixedSize(horizontal: false, vertical: true)
-        .background(
-            shape
-                .fill(AppColors.raisedSurface)
-                .shadow(color: .black.opacity(0.14), radius: 14, x: 0, y: 6)
-        )
-        .overlay(shape.strokeBorder(AppColors.cardStroke, lineWidth: 1))
-        .contentShape(shape)
-        .onTapGesture {}
     }
 
     // MARK: - Actions
@@ -1234,8 +1170,8 @@ struct VoiceServiceDetailView: View {
             draft.authScheme = .token
         case .header:
             let name = customAuthHeaderName.trimmingCharacters(in: .whitespacesAndNewlines)
-            draft.authScheme = .header(name: name.isEmpty ? "xi-api-key" : name)
-            if name.isEmpty { customAuthHeaderName = "xi-api-key" }
+            draft.authScheme = .header(name: name.isEmpty ? "x-api-key" : name)
+            if name.isEmpty { customAuthHeaderName = "x-api-key" }
         case .none:
             draft.authScheme = .none
             draft.credentialSource = .none
@@ -1314,8 +1250,7 @@ struct VoiceServiceDetailView: View {
     private func fetchModels(
         capability: ModelCapability,
         baseOverride: String?,
-        spec: DeclarativeCatalogQuerySpec,
-        forceRefresh: Bool = true
+        spec: DeclarativeCatalogQuerySpec
     ) {
         fetchModelsTask?.cancel()
         fetchingModelsFor = capability
@@ -1333,33 +1268,14 @@ struct VoiceServiceDetailView: View {
             do {
                 let conn = try store.resolveConnection(for: snapshot, pendingAPIKey: keySnapshot, providers: appState.providers)
                 let capBase = DeclarativeSpeechHTTPClient.resolvedCapabilityBaseURL(profileBaseURL: conn.baseURL, override: baseOverride)
-                let capKey: String = switch capability {
-                case .live: "live.models"
-                case .asr: "asr.models"
-                case .tts: "tts.models"
-                }
-                let cacheKey = VoiceCatalogCache.CacheKey(
-                    resolvedBaseURL: capBase,
+                let page = try await httpClient.queryModels(
+                    baseURL: capBase,
                     authScheme: snapshot.authScheme,
                     apiKey: conn.apiKey,
                     commonHeaders: snapshot.commonHeaders,
-                    spec: spec,
-                    capability: capKey
+                    spec: spec
                 )
-                let models: [DiscoveredSpeechModel]
-                if !forceRefresh, let cached = VoiceCatalogCache.shared.models(for: cacheKey) {
-                    models = cached
-                } else {
-                    let page = try await httpClient.queryModels(
-                        baseURL: capBase,
-                        authScheme: snapshot.authScheme,
-                        apiKey: conn.apiKey,
-                        commonHeaders: snapshot.commonHeaders,
-                        spec: spec
-                    )
-                    models = page.items
-                    VoiceCatalogCache.shared.storeModels(models, for: cacheKey)
-                }
+                let models = page.items
 
                 switch capability {
                 case .live:
@@ -1375,6 +1291,7 @@ struct VoiceServiceDetailView: View {
             } catch {
                 guard !Task.isCancelled else { return }
                 statusMessage = (.error, error.localizedDescription)
+                appState.logs.error("SpeechService", "Model discovery failed for '\(snapshot.name)': \(error.localizedDescription)")
             }
         }
     }
@@ -1394,11 +1311,13 @@ struct VoiceServiceDetailView: View {
                 let info = try await appState.liveVoice.testConnection(draft: snapshot, pendingAPIKey: keySnapshot)
                 let modelLabel = snapshot.effectiveLiveModel.isEmpty ? info.protocolKind.displayName : snapshot.effectiveLiveModel
                 statusMessage = (.success, String(localized: "Connected (\(modelLabel))."))
+                appState.logs.info("SpeechService", "Live connection test succeeded for '\(snapshot.name)' (\(modelLabel)).")
             } catch is CancellationError {
                 return
             } catch {
                 guard !Task.isCancelled else { return }
                 statusMessage = (.error, error.localizedDescription)
+                appState.logs.error("SpeechService", "Live connection test failed for '\(snapshot.name)': \(error.localizedDescription)")
             }
         }
     }
@@ -1442,6 +1361,7 @@ struct VoiceServiceDetailView: View {
             } catch {
                 guard !Task.isCancelled else { return }
                 statusMessage = (.error, error.localizedDescription)
+                appState.logs.error("SpeechService", "TTS preview failed for '\(snapshot.name)': \(error.localizedDescription)")
             }
         }
     }
@@ -1487,6 +1407,7 @@ struct VoiceServiceDetailView: View {
         } catch {
             isRecordingASRTest = false
             statusMessage = (.error, error.localizedDescription)
+            appState.logs.error("SpeechService", "ASR test recording failed for '\(snapshot.name)': \(error.localizedDescription)")
         }
     }
 
@@ -1523,11 +1444,13 @@ struct VoiceServiceDetailView: View {
                 )
                 asrTestTranscript = text
                 statusMessage = (.success, String(localized: "ASR test succeeded."))
+                appState.logs.info("SpeechService", "ASR test succeeded for '\(snapshot.name)' (\(text.count) chars).")
             } catch is CancellationError {
                 return
             } catch {
                 guard !Task.isCancelled else { return }
                 statusMessage = (.error, error.localizedDescription)
+                appState.logs.error("SpeechService", "ASR test failed for '\(snapshot.name)': \(error.localizedDescription)")
             }
         }
     }

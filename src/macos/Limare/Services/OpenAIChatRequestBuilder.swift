@@ -13,8 +13,7 @@ enum OpenAIChatRequestBuilder {
         modelID: String = "",
         model: ProviderModel? = nil
     ) -> MaxTokenWireField {
-        let base = baseURL.lowercased()
-        if base.contains("api.openai.com") {
+        if ProviderConfiguration.isOfficialOpenAIEndpoint(baseURL) {
             return .maxCompletionTokens
         }
         return .maxTokens
@@ -206,6 +205,9 @@ enum OpenAIChatRequestBuilder {
             if let toolsJSON = try JSONSerialization.jsonObject(with: toolsData) as? [[String: Any]] {
                 body["tools"] = toolsJSON
             }
+            if options.disableToolCalls {
+                body["tool_choice"] = "none"
+            }
         }
 
         body.merge(thinkingControl(provider: provider, modelID: modelID, model: targetModel,
@@ -243,10 +245,10 @@ enum OpenAIChatRequestBuilder {
         if model?.supportsReasoning == true {
             ThinkingRuleResolver.apply(to: &control, ctx: thinkingContext(
                 provider: provider, modelID: modelID, model: model, level: level, maxTokens: maxTokens))
-        }
-        if provider.providerIdentity == .kimiCode, model?.declaresNoEffortTiers != true, level == .off {
-            control["thinking"] = ["type": "disabled"]
-            control.removeValue(forKey: "reasoning_effort")
+            if provider.providerIdentity == .kimiCode, model?.declaresNoEffortTiers != true, level == .off {
+                control["thinking"] = ["type": "disabled"]
+                control.removeValue(forKey: "reasoning_effort")
+            }
         }
         return control
     }

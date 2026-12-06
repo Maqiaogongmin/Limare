@@ -335,15 +335,7 @@ public final class GeminiMediaGenerationClient: Sendable {
     }
 
     private func geminiEndpoint(provider: ProviderConfiguration, suffix: String) throws -> URL {
-        let trimmedBase = provider.baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        let hasV1Beta = trimmedBase.lowercased().contains("v1beta")
-        let cleanSuffix = suffix.hasPrefix("v1beta/") && hasV1Beta ? String(suffix.dropFirst(7)) : suffix
-        let endpointName = (hasV1Beta || cleanSuffix.hasPrefix("v1beta/")) ? cleanSuffix : "v1beta/\(cleanSuffix)"
-        return try EndpointBuilder.endpoint(
-            baseURL: provider.baseURL,
-            appendV1Suffix: false,
-            endpoint: endpointName
-        )
+        try EndpointBuilder.geminiV1BetaEndpoint(baseURL: provider.baseURL, suffix: suffix)
     }
 
     private func postJSON(
@@ -381,9 +373,6 @@ public final class GeminiMediaGenerationClient: Sendable {
             apiKey: apiKey,
             isChat: false
         )
-        if let key = apiKey?.trimmingCharacters(in: .whitespacesAndNewlines), !key.isEmpty {
-            request.setValue(key, forHTTPHeaderField: "x-goog-api-key")
-        }
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
     }

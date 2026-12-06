@@ -69,6 +69,18 @@ struct PermissionSettingsView: View {
                     }
                 }
             }
+
+            if !appState.computerUseAppAuthorization.persistentAllowedBundleIDs.isEmpty {
+                SettingsSection(title: "Allowed Computer Use Apps") {
+                    ForEach(appState.computerUseAppAuthorization.persistentAllowedBundleIDs.sorted(), id: \.self) { bundleID in
+                        HStack {
+                            Text(bundleID).textSelection(.enabled)
+                            Spacer()
+                            Button("Revoke") { appState.computerUseAppAuthorization.revokePersistentApp(bundleID) }
+                        }
+                    }
+                }
+            }
         }
         .alert("Enable Full Access?", isPresented: $showFullAccessWarning) {
             Button("Cancel", role: .cancel) {}

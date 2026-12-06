@@ -6,10 +6,10 @@ DIST_DIR="${REPO_ROOT}/dist"
 CACHE_DIR="${HOME}/.cache/limare-helpers"
 
 # Pinned upstream version & cryptographic hashes
-PINNED_VERSION="0.54.0"
-PINNED_BIN_SHA256="01f65191045385d4febc377f417ff90af0b66a9eeda746a59b45450b4008ad52"
+PINNED_VERSION="0.73.1"
+PINNED_BIN_SHA256="1eab73e9dacef179e47a578de038e0c17f7ee33fde94c8110f96a1d1cffef5d6"
 PINNED_TARBALL_URL="https://github.com/trycua/cua/releases/download/cua-driver-rs-v${PINNED_VERSION}/cua-driver-rs-${PINNED_VERSION}-darwin-universal.tar.gz"
-PINNED_TARBALL_SHA256="d0d29e62a6f54454ad637f7b738c8b6dcff6538d7d03e505c87ad1f8c13685d2"
+PINNED_TARBALL_SHA256="5220ce870ac890240dc6d7649e42cc49b6ad09f07cb745ed52f5c3fd473d24a2"
 TARBALL_BIN_SUBPATH="cua-driver-rs-${PINNED_VERSION}-darwin-universal/CuaDriver.app/Contents/MacOS/cua-driver"
 
 mkdir -p "${DIST_DIR}" "${CACHE_DIR}"

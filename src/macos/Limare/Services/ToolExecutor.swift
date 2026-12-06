@@ -48,12 +48,7 @@ enum AttachmentCopyError: LocalizedError, Equatable {
 @MainActor
 final class ToolExecutor {
     /// Every name this executor runs; anything else is a name the model made up.
-    nonisolated static let builtInToolNames: Set<String> = [
-        "delegation_result", "shell_execute", "file_read", "file_list", "file_search", "file_write", "file_edit",
-        "read_image", "model_use", "browser_use", "delegate_task", "delegation_control", "update_plan",
-        "ask_user_question", "attachment_copy", "resource_convert", "artifact_acquire", "artifact_register", "tool_result_read", "computer_use",
-        "mcp_manage", "schedule_manage"
-    ]
+    nonisolated static let builtInToolNames: Set<String> = BuiltInToolCatalog.executorBuiltInNames
 
     nonisolated static func recognizes(_ name: String) -> Bool {
         builtInToolNames.contains(name) || name == "tool_search" || MCPToolNamespace.parse(exposedName: name) != nil
@@ -99,6 +94,17 @@ final class ToolExecutor {
         self.scheduler = scheduler
     }
 
+    private weak var backgroundShells: BackgroundShellRegistry?
+    private var isUnattendedRun = false
+
+    func setBackgroundShells(_ registry: BackgroundShellRegistry?) {
+        self.backgroundShells = registry
+    }
+
+    func setUnattended(_ unattended: Bool) {
+        self.isUnattendedRun = unattended
+    }
+
     /// Scheduled tasks are managed from a conversation's own run, never from a subagent's.
     var supportsScheduling: Bool { subagentBinding == nil && scheduler != nil }
 
@@ -136,6 +142,7 @@ final class ToolExecutor {
     /// intentionally leave this nil and retain the foreground compatibility API.
     private let hookExecutionScope: HookExecutionScope?
     private var canonicalMessageResolver: (@MainActor (UUID) -> [ChatMessage]?)?
+    private var conversationRecordResolver: (@MainActor (UUID) -> (record: ConversationRecord, summary: String?)?)?
     /// The single immutable production converter composition, injected from the
     /// composition root. Tools never build their own converter topology.
     private var representationResolver: RepresentationResolver?
@@ -146,7 +153,6 @@ final class ToolExecutor {
     var imageDataReader: @Sendable (URL) throws -> Data = { try Data(contentsOf: $0) }
     var memoryCapacityReader: (URL) throws -> String = { try String(contentsOf: $0, encoding: .utf8) }
     private(set) var computerUseV2Engine: ComputerUseV2Engine?
-    var computerUseRoute: ComputerUseExecutionRoute = .v2Production
     var runAuthorityResolver: (@Sendable () async -> Bool)?
     private let isSkillFile: (@MainActor (URL, URL?) -> Bool)?
     private let onSkillDirectoryModified: (@MainActor (URL?) -> Void)?
@@ -191,6 +197,7 @@ final class ToolExecutor {
         browserActionConversationID: UUID? = nil,
         hookExecutionScope: (conversationID: UUID, runID: UUID, conversationTitle: String?)? = nil,
         canonicalMessageResolver: (@MainActor (UUID) -> [ChatMessage]?)? = nil,
+        conversationRecordResolver: (@MainActor (UUID) -> (record: ConversationRecord, summary: String?)?)? = nil,
         representationResolver: RepresentationResolver? = nil,
         resourceConversionPolicies: ResourceConversionConsumerPolicies? = nil,
         runAuthorityResolver: (@Sendable () async -> Bool)? = nil,
@@ -222,6 +229,7 @@ final class ToolExecutor {
             HookExecutionScope(conversationID: $0.conversationID, runID: $0.runID, conversationTitle: $0.conversationTitle)
         }
         self.canonicalMessageResolver = canonicalMessageResolver
+        self.conversationRecordResolver = conversationRecordResolver
         self.representationResolver = representationResolver
         self.resourceConversionPolicies = resourceConversionPolicies
         self.runAuthorityResolver = runAuthorityResolver
@@ -231,10 +239,6 @@ final class ToolExecutor {
 
     func setComputerUseV2Engine(_ engine: ComputerUseV2Engine?) {
         self.computerUseV2Engine = engine
-    }
-
-    func setComputerUseRoute(_ route: ComputerUseExecutionRoute) {
-        self.computerUseRoute = route
     }
 
     func setRunAuthorityResolver(_ resolver: (@Sendable () async -> Bool)?) {
@@ -311,6 +315,7 @@ final class ToolExecutor {
             browserActionConversationID: conversationID,
             hookExecutionScope: (conversationID: conversationID, runID: runID, conversationTitle: conversationTitle),
             canonicalMessageResolver: self.canonicalMessageResolver,
+            conversationRecordResolver: self.conversationRecordResolver,
             representationResolver: self.representationResolver,
             resourceConversionPolicies: self.resourceConversionPolicies,
             runAuthorityResolver: self.runAuthorityResolver,
@@ -322,8 +327,9 @@ final class ToolExecutor {
         scoped.memoryCapacityReader = memoryCapacityReader
         scoped.subagents = subagents
         scoped.scheduler = scheduler
+        scoped.backgroundShells = backgroundShells
+        scoped.isUnattendedRun = isUnattendedRun
         scoped.setComputerUseV2Engine(self.computerUseV2Engine)
-        scoped.setComputerUseRoute(self.computerUseRoute)
         scoped.setExtensionUsageHandler(self.onExtensionUsed)
         return scoped
     }
@@ -344,6 +350,16 @@ final class ToolExecutor {
 
     func setCanonicalMessageResolver(_ resolver: @escaping @MainActor (UUID) -> [ChatMessage]?) {
         self.canonicalMessageResolver = resolver
+    }
+
+    func setConversationRecordResolver(_ resolver: @escaping @MainActor (UUID) -> (record: ConversationRecord, summary: String?)?) {
+        self.conversationRecordResolver = resolver
+    }
+
+    func seedFileReadVersions(_ projectedFiles: [MemoryStore.PromptSnapshot.ProjectedFullFile]) {
+        for file in projectedFiles {
+            permissions.fileReadVersions.record(file.content, at: file.url, conversationID: fileVersionConversationID)
+        }
     }
 
     func execute(
@@ -437,6 +453,8 @@ final class ToolExecutor {
                     outcome = try executeSubagentResult(call, onUpdate: trackedUpdate)
                 case "shell_execute":
                     outcome = try await executeShell(call, onUpdate: trackedUpdate)
+                case "shell_task":
+                    outcome = try await executeShellTask(call, onUpdate: trackedUpdate)
                 case "file_read":
                     outcome = try await executeFileRead(call, onUpdate: trackedUpdate)
                 case "file_list":
@@ -471,6 +489,8 @@ final class ToolExecutor {
                     outcome = try await executeArtifactRegister(call, onUpdate: trackedUpdate)
                 case "tool_result_read":
                     outcome = try await executeToolResultRead(call, onUpdate: trackedUpdate)
+                case "conversation_read":
+                    outcome = try await executeConversationRead(call, onUpdate: trackedUpdate)
                 case "computer_use":
                     outcome = try await executeComputerUse(call, onUpdate: trackedUpdate)
                 case "mcp_manage":
@@ -620,13 +640,15 @@ final class ToolExecutor {
                 }
                 throw ArtifactStoreError.artifactNotFound(id)
             }
+            let convID = hookExecutionScope?.conversationID ?? activeConversationIDProvider?() ?? browserActionConversationID
             let result = try await service.run(
                 entryID: entryID,
                 prompt: prompt,
                 systemPrompt: arguments.systemPrompt,
                 maxTokens: arguments.maxTokens,
                 artifactParts: artifactParts,
-                artifactResolver: resolver
+                artifactResolver: resolver,
+                conversationID: convID
             )
             let duration = milliseconds(since: startedAt)
             onUpdate(.init(state: .completed, approvalState: approval, output: result.content))
@@ -645,7 +667,7 @@ final class ToolExecutor {
             }
             let trimmedPrompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmedPrompt.isEmpty else { throw RuntimeModelUseError.emptyPrompt }
-            guard prompt.count <= 50_000 else { throw RuntimeModelUseError.promptTooLarge }
+            guard prompt.count <= RuntimeModelUseService.maxPromptCharacters else { throw RuntimeModelUseError.promptTooLarge }
             if let size = arguments.size {
                 guard size.count <= 64, !size.unicodeScalars.contains(where: { $0 == "\n" || $0 == "\r" }) else {
                     throw ToolExecutorError.invalidArguments("size must be <= 64 characters and contain no newlines.")
@@ -744,7 +766,7 @@ final class ToolExecutor {
             }
             let trimmedPrompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmedPrompt.isEmpty else { throw RuntimeModelUseError.emptyPrompt }
-            guard prompt.count <= 50_000 else { throw RuntimeModelUseError.promptTooLarge }
+            guard prompt.count <= RuntimeModelUseService.maxPromptCharacters else { throw RuntimeModelUseError.promptTooLarge }
             let permission = ToolPermissionRequest(
                 toolName: "model_use",
                 summary: String(localized: "Generate a video with \(entry.provider.name) / \(entry.model.displayName)"),
@@ -813,7 +835,7 @@ final class ToolExecutor {
             }
             let trimmedPrompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmedPrompt.isEmpty else { throw RuntimeModelUseError.emptyPrompt }
-            guard prompt.count <= 50_000 else { throw RuntimeModelUseError.promptTooLarge }
+            guard prompt.count <= RuntimeModelUseService.maxPromptCharacters else { throw RuntimeModelUseError.promptTooLarge }
             let permission = ToolPermissionRequest(
                 toolName: "model_use",
                 summary: String(localized: "Generate audio with \(entry.provider.name) / \(entry.model.displayName)"),
@@ -1011,6 +1033,14 @@ final class ToolExecutor {
         onUpdate: @escaping UpdateHandler
     ) async throws -> ToolExecutionOutcome {
         let arguments: ShellArguments = try decode(call)
+        if arguments.runInBackground == true {
+            guard subagentBinding == nil, !isUnattendedRun else {
+                throw ToolExecutorError.invalidArguments("run_in_background is not supported in subagents or unattended runs.")
+            }
+            guard backgroundShells != nil else {
+                throw ToolExecutorError.invalidArguments("Background shell management is unavailable in this execution context.")
+            }
+        }
         let workspaceURL = workspace.url ?? FileManager.default.temporaryDirectory
         var cwd: URL
         if let explicitCwd = arguments.cwd, !explicitCwd.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -1047,6 +1077,62 @@ final class ToolExecutor {
             environment["PATH"] = path
         }
         let secretValues = envSecrets
+        if arguments.runInBackground == true {
+            guard let backgroundShells else {
+                throw ToolExecutorError.invalidArguments("Background shell management is unavailable in this execution context.")
+            }
+            let bgStartedAt = ContinuousClock.now
+            onUpdate(.init(state: .running, approvalState: approval, output: "", shellStartedAt: Date()))
+            let bgRequest = ShellExecutionRequest(
+                command: command,
+                cwd: cwd,
+                environment: environment,
+                timeoutSeconds: min(max(arguments.timeoutSeconds ?? 3_600, 1), 3_600),
+                boundary: .primaryInteractive,
+                unconfined: unconfined,
+                writableRoot: workspaceURL
+            )
+            let launchOutcome = try await backgroundShells.launch(
+                conversationID: fileVersionConversationID,
+                request: bgRequest,
+                displayCommand: reviewerSafeCommand,
+                secrets: secretValues,
+                shellRunner: shellRunner,
+                logDirectory: Self.shellOverflowDirectoryURL
+            )
+            switch launchOutcome {
+            case .finishedImmediately(let result, let rawDisplayOutput):
+                return formatCompletedShellOutcome(
+                    result: result,
+                    rawDisplayOutput: rawDisplayOutput,
+                    secretValues: secretValues,
+                    callID: call.id,
+                    approval: approval,
+                    onUpdate: onUpdate
+                )
+            case .runningInBackground(let snapshot):
+                var payloadObject: [String: Any] = [
+                    "task_id": snapshot.taskID,
+                    "status": "running",
+                    "pid": Int(snapshot.pid),
+                    "log_path": snapshot.logPath,
+                    "message": "Command is running in the background (output is captured automatically to log_path). Use shell_task(action: \"wait\") to get the exit_code and output tail, continue other work, or end your reply now without calling sleep or polling — a completion notice will automatically wake this conversation on exit."
+                ]
+                if !snapshot.initialOutput.isEmpty {
+                    payloadObject["initial_output"] = bounded(snapshot.initialOutput, maximumBytes: 4_096, tailFraction: 0.8)
+                }
+                let payload = jsonString(payloadObject)
+                onUpdate(.init(state: .completed, approvalState: approval, output: payload))
+                logs.info("Tool", "shell_execute promoted to background task \(snapshot.taskID) (pid \(snapshot.pid)).")
+                return .init(
+                    content: payload,
+                    isError: false,
+                    approvalState: approval,
+                    durationMilliseconds: milliseconds(since: bgStartedAt)
+                )
+            }
+        }
+
         var rawDisplayOutput = ""
         var finalResult: ShellExecutionResult?
         var observedShellEvent = false
@@ -1087,6 +1173,24 @@ final class ToolExecutor {
             throw ShellRunnerError.spawnFailed("Shell stream ended without a result.")
         }
 
+        return formatCompletedShellOutcome(
+            result: result,
+            rawDisplayOutput: rawDisplayOutput,
+            secretValues: secretValues,
+            callID: call.id,
+            approval: approval,
+            onUpdate: onUpdate
+        )
+    }
+
+    private func formatCompletedShellOutcome(
+        result: ShellExecutionResult,
+        rawDisplayOutput: String,
+        secretValues: [String],
+        callID: String,
+        approval: ToolApprovalState,
+        onUpdate: UpdateHandler
+    ) -> ToolExecutionOutcome {
         let sanitizedStdout = sanitizedShellText(result.stdout, masking: secretValues)
         let sanitizedStderr = sanitizedShellText(result.stderr, masking: secretValues)
         let inlineStdoutLimit = 16_384
@@ -1099,7 +1203,7 @@ final class ToolExecutor {
         var fullOutputPath: String? = nil
         if stdoutExceedsInline || stderrExceedsInline || displayExceedsInline {
             fullOutputPath = writeSanitizedShellOverflowLog(
-                callID: call.id,
+                callID: callID,
                 stdout: sanitizedStdout,
                 stderr: sanitizedStderr
             )
@@ -1124,7 +1228,7 @@ final class ToolExecutor {
         if let silence = result.silentMillisecondsAtTimeout { payloadObject["silent_ms_at_timeout"] = silence }
         if let elapsed = result.elapsedMillisecondsAtTimeout { payloadObject["elapsed_ms_at_timeout"] = elapsed }
         if result.timedOut {
-            payloadObject["message"] = "The command exceeded its total runtime limit. Increase timeout_seconds or run it in the background with output redirected to a file."
+            payloadObject["message"] = "The command exceeded its total runtime limit. Increase timeout_seconds or run it with run_in_background: true."
         }
         let payload = jsonString(payloadObject)
         let terminalState: ToolExecutionState
@@ -1154,6 +1258,91 @@ final class ToolExecutor {
         )
     }
 
+    private func executeShellTask(
+        _ call: ProviderToolCall,
+        onUpdate: @escaping UpdateHandler
+    ) async throws -> ToolExecutionOutcome {
+        guard subagentBinding == nil, !isUnattendedRun else {
+            throw ToolExecutorError.invalidArguments("shell_task is not supported in subagents or unattended runs.")
+        }
+        guard let backgroundShells else {
+            throw ToolExecutorError.invalidArguments("Background shell management is unavailable in this execution context.")
+        }
+        let startedAt = ContinuousClock.now
+        let args: ShellTaskArguments = try decode(call)
+        let action = args.action.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+        let convID = fileVersionConversationID
+        let payload: String
+        switch action {
+        case "list":
+            let snapshots = backgroundShells.list(conversationID: convID)
+            let serialized = snapshots.map { snap -> [String: Any] in
+                var obj: [String: Any] = [
+                    "task_id": snap.taskID,
+                    "command": snap.command,
+                    "status": snap.status.rawValue,
+                    "pid": Int(snap.pid),
+                    "log_path": snap.logPath,
+                    "started_at": snap.startedAt.ISO8601Format(),
+                ]
+                if let duration = snap.durationMilliseconds { obj["duration_ms"] = duration }
+                if let code = snap.exitCode { obj["exit_code"] = Int(code) }
+                return obj
+            }
+            payload = jsonString(["tasks": serialized, "count": serialized.count])
+        case "tail":
+            let rawID = args.taskID?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard !rawID.isEmpty else {
+                throw ToolExecutorError.invalidArguments("shell_task tail requires task_id.")
+            }
+            let result = try backgroundShells.tail(conversationID: convID, taskID: rawID, lines: args.tailLines ?? 80)
+            payload = jsonString([
+                "task_id": result.snapshot.taskID,
+                "status": result.snapshot.status.rawValue,
+                "log_path": result.snapshot.logPath,
+                "output": result.output
+            ])
+        case "wait":
+            let rawID = args.taskID?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard !rawID.isEmpty else {
+                throw ToolExecutorError.invalidArguments("shell_task wait requires task_id.")
+            }
+            let result = try await backgroundShells.wait(
+                conversationID: convID,
+                taskID: rawID,
+                timeoutSeconds: BackgroundShellRegistry.clampedWait(args.timeoutSeconds),
+                lines: args.tailLines ?? 80
+            )
+            var obj: [String: Any] = [
+                "task_id": result.snapshot.taskID,
+                "status": result.snapshot.status.rawValue,
+                "log_path": result.snapshot.logPath,
+                "output": result.output,
+                "timed_out_waiting": result.timedOutWaiting
+            ]
+            if let duration = result.snapshot.durationMilliseconds { obj["duration_ms"] = duration }
+            if let code = result.snapshot.exitCode { obj["exit_code"] = Int(code) }
+            payload = jsonString(obj)
+        case "stop":
+            let rawID = args.taskID?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard !rawID.isEmpty else {
+                throw ToolExecutorError.invalidArguments("shell_task stop requires task_id.")
+            }
+            let snap = try backgroundShells.stop(conversationID: convID, taskID: rawID)
+            payload = jsonString([
+                "task_id": snap.taskID,
+                "status": snap.status.rawValue,
+                "pid": Int(snap.pid)
+            ])
+        default:
+            throw ToolExecutorError.invalidArguments("Unsupported shell_task action '\(args.action)'. Supported actions: list, tail, wait, stop.")
+        }
+        let elapsed = ContinuousClock.now - startedAt
+        let durationMs = max(0, Int(elapsed.components.seconds) * 1_000 + Int(elapsed.components.attoseconds / 1_000_000_000_000_000))
+        onUpdate(.init(state: .completed, approvalState: .notRequired, output: payload))
+        return .init(content: payload, isError: false, approvalState: .notRequired, durationMilliseconds: durationMs)
+    }
+
     private func executeFileRead(
         _ call: ProviderToolCall,
         onUpdate: @escaping UpdateHandler
@@ -1176,22 +1365,25 @@ final class ToolExecutor {
         onUpdate(.init(state: .running, approvalState: approval, output: ""))
         let startedAt = ContinuousClock.now
         if UTType(filenameExtension: context.url.pathExtension)?.conforms(to: .image) == true {
-            return try readImageFile(context.url, approval: approval, startedAt: startedAt, onUpdate: onUpdate)
+            return try await readImageFile(context.url, approval: approval, startedAt: startedAt, onUpdate: onUpdate)
         }
         let fileTools = files
         let fileURL = context.url
-        let content = try await Self.runOffMainActor {
-            try fileTools.read(url: fileURL)
-        }
         let readByteCap = arguments.limit != nil
             ? Self.maximumExplicitFileReadBytes
             : Self.defaultUnboundedFileReadBytes
-        let boundedContent: String
-        switch FileReadWindow.apply(content, offset: arguments.offset, limit: arguments.limit, maximumBytes: readByteCap) {
-        case .success(let window): boundedContent = window
-        case .failure(let failure): throw ToolExecutorError.invalidArguments(failure.message)
+        let readResult: FileToolService.ReadWindowResult
+        do {
+            readResult = try await Self.runOffMainActor {
+                try fileTools.readWindow(url: fileURL, offset: arguments.offset, limit: arguments.limit, maximumBytes: readByteCap)
+            }
+        } catch let failure as FileReadWindow.Failure {
+            throw ToolExecutorError.invalidArguments(failure.message)
         }
-        permissions.fileReadVersions.record(content, at: context.url, conversationID: fileVersionConversationID)
+        let boundedContent = readResult.content
+        if let fullContent = readResult.fullFileContent {
+            permissions.fileReadVersions.record(fullContent, at: context.url, conversationID: fileVersionConversationID)
+        }
         if isSkillFile?(context.url, workspace.url) == true {
             onExtensionUsed?(.skillFileRead(url: context.url, workspaceURL: workspace.url))
         }
@@ -1208,30 +1400,36 @@ final class ToolExecutor {
         approval: ToolApprovalState,
         startedAt: ContinuousClock.Instant,
         onUpdate: @escaping UpdateHandler
-    ) throws -> ToolExecutionOutcome {
+    ) async throws -> ToolExecutionOutcome {
         guard let store = artifactStore,
               let conversationID = hookExecutionScope?.conversationID ?? activeConversationIDProvider?() ?? browserActionConversationID else {
             throw ToolExecutorError.invalidArguments("'\(url.lastPathComponent)' is an image and no conversation is available to attach it to.")
         }
-        let size = ((try? FileManager.default.attributesOfItem(atPath: url.path)[.size]) as? NSNumber)?.int64Value ?? 0
-        guard size <= AttachmentStore.maxSourceImageBytes else {
-            throw ToolExecutorError.invalidArguments("'\(url.lastPathComponent)' is \(size) bytes; images over \(AttachmentStore.maxSourceImageBytes) bytes cannot be read.")
+        let maxSourceBytes = AttachmentStore.maxSourceImageBytes
+        let prepared: (probe: ImageNormalizationProbe, image: NormalizedImageData) = try await Self.runOffMainActor {
+            let size = ((try? FileManager.default.attributesOfItem(atPath: url.path)[.size]) as? NSNumber)?.int64Value ?? 0
+            guard size <= maxSourceBytes else {
+                throw ToolExecutorError.invalidArguments("'\(url.lastPathComponent)' is \(size) bytes; images over \(maxSourceBytes) bytes cannot be read.")
+            }
+            let original = try Data(contentsOf: url)
+            let probe = try ImageNormalizationKernel.probe(original)
+            let image = try ImageNormalizationKernel.normalize(original)
+            return (probe, image)
         }
-        let original = try Data(contentsOf: url)
-        let probe = try ImageNormalizationKernel.probe(original)
-        let image = try ImageNormalizationKernel.normalize(original)
         let descriptor = try store.save(
-            data: image.data,
+            data: prepared.image.data,
             conversationID: conversationID,
-            filename: url.deletingPathExtension().lastPathComponent + (image.isPNG ? ".png" : ".jpg"),
-            mimeType: image.mimeType,
+            filename: url.deletingPathExtension().lastPathComponent + (prepared.image.isPNG ? ".png" : ".jpg"),
+            mimeType: prepared.image.mimeType,
             producerProvenance: .hostAcquisition,
             workspaceProvenance: nil,
             authorizationProvenance: "file_read",
             retentionClass: .conversationRetained
         )
-        let scaled = (image.width, image.height) != (probe.width, probe.height) ? ", shown at \(image.width)×\(image.height)" : ""
-        let payload = "Image \(url.path) (\(probe.width)×\(probe.height)\(scaled)) is attached to this result."
+        let scaled = (prepared.image.width, prepared.image.height) != (prepared.probe.width, prepared.probe.height)
+            ? ", shown at \(prepared.image.width)×\(prepared.image.height)"
+            : ""
+        let payload = "Image \(url.path) (\(prepared.probe.width)×\(prepared.probe.height)\(scaled)) is attached to this result."
         onUpdate(.init(state: .completed, approvalState: approval, output: payload))
         logs.info("Tool", "Read image \(url.path) as artifact \(descriptor.artifactID.uuidString).")
         return ToolExecutionOutcome(
@@ -1305,6 +1503,23 @@ final class ToolExecutor {
             } else {
                 output = window
             }
+        } else if AttachmentClassifier.isTextClipping(url: url, classification: classification) {
+            let readByteCap = arguments.limit != nil
+                ? Self.maximumExplicitFileReadBytes
+                : Self.defaultUnboundedFileReadBytes
+            let maxAttachmentReadBytes = files.maximumReadBytes
+            let attachmentURL = url
+            let extracted = try await Self.runOffMainActor {
+                AttachmentClassifier.extractTextClippingText(from: attachmentURL, maxBytes: maxAttachmentReadBytes)
+            }
+            if let decoded = extracted {
+                switch FileReadWindow.apply(decoded, offset: arguments.offset, limit: arguments.limit, maximumBytes: readByteCap) {
+                case .success(let applied): output = applied
+                case .failure(let failure): throw ToolExecutorError.invalidArguments(failure.message)
+                }
+            } else {
+                output = AttachmentReferenceFormatter.unsupportedInspection(for: attachment)
+            }
         } else {
             output = AttachmentReferenceFormatter.unsupportedInspection(for: attachment)
         }
@@ -1334,7 +1549,7 @@ final class ToolExecutor {
 
         if descriptor.mimeType.lowercased().hasPrefix("image/")
             || UTType(filenameExtension: fileURL.pathExtension)?.conforms(to: .image) == true {
-            return try readImageFile(fileURL, approval: .notRequired, startedAt: startedAt, onUpdate: onUpdate)
+            return try await readImageFile(fileURL, approval: .notRequired, startedAt: startedAt, onUpdate: onUpdate)
         }
 
         let fileTools = files
@@ -1468,9 +1683,11 @@ final class ToolExecutor {
         let startedAt = ContinuousClock.now
         let research = researchFiles
         let query = args.query
-        let mode = args.mode ?? "content"
-        let isRegex = args.regex ?? false
+        let mode = (args.mode ?? "content").lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+        let isRegex = args.regex ?? true
         let maxResults = args.max_results ?? ResearchFileService.defaultMaxSearchResults
+        let glob = args.glob
+        let contextLines = args.context_lines ?? 0
         let payload = try await Self.runOffMainActor {
             let result = try research.searchFilesWithMetadata(
                 in: containmentRoot,
@@ -1478,10 +1695,13 @@ final class ToolExecutor {
                 subpath: containmentSubpath,
                 mode: mode,
                 isRegex: isRegex,
-                maxResults: maxResults
+                maxResults: maxResults,
+                glob: glob,
+                contextLines: contextLines
             )
             var object: [String: Any] = [
                 "query": query,
+                "mode": mode,
                 "count": result.results.count,
                 "results": result.results
             ]
@@ -1513,7 +1733,7 @@ final class ToolExecutor {
         return targetPath
     }
 
-    private static func delegationIdentity(_ value: String) -> UUID {
+    static func delegationIdentity(_ value: String) -> UUID {
         let bytes = Array(SHA256.hash(data: Data(value.utf8)).prefix(16))
         return UUID(uuid: (bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
                            bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15]))
@@ -1685,6 +1905,10 @@ final class ToolExecutor {
         guard approval != .denied else { return deniedOutcome() }
         onUpdate(.init(state: .running, approvalState: approval, output: ""))
         let startedAt = ContinuousClock.now
+        if let size = (try? context.url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize,
+           size > files.maximumReadBytes {
+            throw FileToolError.tooLargeForEdit(limit: files.maximumReadBytes)
+        }
         try permissions.fileReadVersions.requireCurrent(at: context.url, conversationID: fileVersionConversationID)
         let count = try recordedWrite(context.url, call: call) { location in
             if let location { return try files.write(content: arguments.content, at: location) }
@@ -1717,6 +1941,10 @@ final class ToolExecutor {
         guard approval != .denied else { return deniedOutcome() }
         onUpdate(.init(state: .running, approvalState: approval, output: ""))
         let startedAt = ContinuousClock.now
+        if let size = (try? context.url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize,
+           size > files.maximumReadBytes {
+            throw FileToolError.tooLargeForEdit(limit: files.maximumReadBytes)
+        }
         try permissions.fileReadVersions.requireCurrent(at: context.url, conversationID: fileVersionConversationID)
         let serviceHunks = hunks.map { (oldText: $0.oldText, newText: $0.newText, replaceAll: $0.replaceAll ?? false) }
         let result = try recordedWrite(context.url, call: call) { location in
@@ -1836,6 +2064,7 @@ final class ToolExecutor {
                 imageData: normalizedData,
                 mimeType: mimeType,
                 customPrompt: arguments.prompt,
+                conversationID: hookExecutionScope?.conversationID ?? activeConversationIDProvider?() ?? browserActionConversationID,
                 onAttempt: { attempt in
                     onUpdate(.init(
                         state: .running,
@@ -2071,7 +2300,7 @@ final class ToolExecutor {
             var item: [String: Any] = ["operation_id": receipt.id.uuidString, "server_id": serverID,
                 "configuration_revision": mcpStore.configurationRevision, "outcome": receipt.outcome.rawValue,
                 "authority_state": mcpStore.authorityState.rawValue,
-                "runtime_admitted": MCPStore.productionSDKAdmitted,
+                "runtime_admitted": true,
                 "status": mcpStore.status(for: serverID).displayText]
             if let action = receipt.action { item["action"] = action }
             if receipt.recoveryPending == true { item["recovery_pending"] = true }
@@ -2698,64 +2927,7 @@ final class ToolExecutor {
     }
 
     private func sanitizedShellText(_ text: String, masking secrets: [String]) -> String {
-        let withoutControls = stripTerminalControls(text)
-        let normalized = withoutControls.replacingOccurrences(of: "\r\n", with: "\n")
-        let folded = normalized
-            .split(separator: "\n", omittingEmptySubsequences: false)
-            .map { line in
-                line.split(separator: "\r", omittingEmptySubsequences: false).last.map(String.init) ?? ""
-            }
-            .joined(separator: "\n")
-        return SecretMasker.redact(folded, secrets: secrets)
-    }
-
-    private func stripTerminalControls(_ text: String) -> String {
-        let scalars = Array(text.unicodeScalars)
-        var result: [UnicodeScalar] = []
-        result.reserveCapacity(scalars.count)
-        var index = 0
-        while index < scalars.count {
-            let value = scalars[index].value
-            if value == 0x1B {
-                guard index + 1 < scalars.count else { break }
-                let introducer = scalars[index + 1].value
-                if introducer == 0x5B {
-                    index += 2
-                    while index < scalars.count {
-                        let candidate = scalars[index].value
-                        index += 1
-                        if (0x40...0x7E).contains(candidate) { break }
-                    }
-                    continue
-                }
-                if introducer == 0x5D {
-                    index += 2
-                    while index < scalars.count {
-                        if scalars[index].value == 0x07 {
-                            index += 1
-                            break
-                        }
-                        if scalars[index].value == 0x1B,
-                           index + 1 < scalars.count,
-                           scalars[index + 1].value == 0x5C {
-                            index += 2
-                            break
-                        }
-                        index += 1
-                    }
-                    continue
-                }
-                index += 2
-                continue
-            }
-            if value < 0x20, value != 0x09, value != 0x0A, value != 0x0D {
-                index += 1
-                continue
-            }
-            result.append(scalars[index])
-            index += 1
-        }
-        return String(String.UnicodeScalarView(result))
+        ShellTextSanitizer.sanitize(text, masking: secrets)
     }
 
     private func executeAttachmentCopy(
@@ -2874,7 +3046,7 @@ final class ToolExecutor {
         // 6. Gather metadata and return
         let fileAttributes = try? FileManager.default.attributesOfItem(atPath: candidateURL.path)
         let size = (fileAttributes?[.size] as? NSNumber)?.intValue ?? 0
-        let classification = AttachmentClassifier.classify(url: candidateURL)
+        let classification = AttachmentClassifier.classify(url: sourceURL)
 
         let targetResolvedPath = candidateURL.standardizedFileURL.resolvingSymlinksInPath().path
         let finalRelativePath: String
@@ -3532,6 +3704,117 @@ final class ToolExecutor {
         )
     }
 
+    private func executeConversationRead(
+        _ call: ProviderToolCall,
+        onUpdate: @escaping UpdateHandler
+    ) async throws -> ToolExecutionOutcome {
+        let startedAt = ContinuousClock.now
+        let rawData = Data(call.function.arguments.utf8)
+        guard let args = try? JSONDecoder().decode(ConversationReadArguments.self, from: rawData) else {
+            let duration = milliseconds(since: startedAt)
+            let payload = jsonString(["error": "Invalid arguments for conversation_read; expected JSON with 'conversation_id'.", "is_error": true])
+            onUpdate(.init(state: .failed, approvalState: .notRequired, output: payload))
+            return ToolExecutionOutcome(content: payload, isError: true, approvalState: .notRequired, durationMilliseconds: duration)
+        }
+        let rawID = args.conversationID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let targetID = UUID(uuidString: rawID) else {
+            let duration = milliseconds(since: startedAt)
+            let payload = jsonString(["error": "Invalid conversation_id '\(rawID)'; expected a UUID.", "is_error": true])
+            onUpdate(.init(state: .failed, approvalState: .notRequired, output: payload))
+            return ToolExecutionOutcome(content: payload, isError: true, approvalState: .notRequired, durationMilliseconds: duration)
+        }
+        guard let resolved = conversationRecordResolver?(targetID),
+              !resolved.record.isNativeDelegationChild else {
+            let duration = milliseconds(since: startedAt)
+            let payload = jsonString(["error": "Conversation '\(targetID.uuidString)' was not found.", "is_error": true])
+            onUpdate(.init(state: .failed, approvalState: .notRequired, output: payload))
+            return ToolExecutionOutcome(content: payload, isError: true, approvalState: .notRequired, durationMilliseconds: duration)
+        }
+
+        let record = resolved.record
+        let meaningful = record.messages.filter {
+            $0.isUserPrompt || ($0.role == .assistant && (!$0.content.isEmpty || !$0.toolCalls.isEmpty))
+        }
+        let total = meaningful.count
+        let limit = min(50, max(1, args.limit ?? 20))
+        let startIndex: Int
+        if let requestedOffset = args.offset {
+            startIndex = min(total, max(0, requestedOffset))
+        } else {
+            startIndex = max(0, total - limit)
+        }
+        let requestedEnd = min(total, startIndex + limit)
+        let includeToolCalls = args.includeToolCalls ?? false
+        let maxContentChars = 6_000
+        let maxTotalChars = 24_000
+
+        var usedChars = 0
+        var serializedMessages: [[String: Any]] = []
+        var endIndex = startIndex
+
+        if let rawSummary = resolved.summary?.trimmingCharacters(in: .whitespacesAndNewlines), !rawSummary.isEmpty {
+            usedChars += min(rawSummary.count, maxContentChars)
+        }
+
+        for idx in startIndex..<requestedEnd {
+            let msg = meaningful[idx]
+            let redactedContent = SecretMasker.redactCredentials(msg.content)
+            let boundedContent = redactedContent.count > maxContentChars
+                ? String(redactedContent.prefix(maxContentChars)) + "…"
+                : redactedContent
+            var item: [String: Any] = [
+                "index": idx,
+                "role": msg.isUserPrompt ? "user" : "assistant",
+                "content": boundedContent
+            ]
+            var itemCost = boundedContent.count + 48
+            if includeToolCalls && !msg.toolCalls.isEmpty {
+                var callsPayload: [[String: Any]] = []
+                for tc in msg.toolCalls {
+                    let redactedOut = SecretMasker.redactCredentials(tc.output)
+                    let boundedOut = redactedOut.count > 500 ? String(redactedOut.prefix(500)) + "…" : redactedOut
+                    let tcDict: [String: Any] = [
+                        "name": tc.name,
+                        "state": tc.state.rawValue,
+                        "output": boundedOut
+                    ]
+                    itemCost += tc.name.count + boundedOut.count + 32
+                    callsPayload.append(tcDict)
+                }
+                item["tool_calls"] = callsPayload
+            }
+            if !serializedMessages.isEmpty && usedChars + itemCost > maxTotalChars {
+                break
+            }
+            usedChars += itemCost
+            serializedMessages.append(item)
+            endIndex = idx + 1
+        }
+
+        var resultDict: [String: Any] = [
+            "conversation_id": targetID.uuidString,
+            "title": record.displayTitle,
+            "total_messages": total,
+            "start_index": startIndex,
+            "end_index": endIndex,
+            "has_more_before": startIndex > 0,
+            "has_more_after": endIndex < total,
+            "messages": serializedMessages
+        ]
+        if let rawSummary = resolved.summary?.trimmingCharacters(in: .whitespacesAndNewlines), !rawSummary.isEmpty {
+            let redactedSummary = SecretMasker.redactCredentials(rawSummary)
+            resultDict["summary"] = redactedSummary.count > maxContentChars
+                ? String(redactedSummary.prefix(maxContentChars)) + "…"
+                : redactedSummary
+        }
+
+        let payload = jsonString(resultDict)
+        let duration = milliseconds(since: startedAt)
+        onUpdate(.init(state: .completed, approvalState: .notRequired, output: payload))
+        logs.info("Tool", "conversation_read retrieved \(serializedMessages.count) messages [\(startIndex)..<\(endIndex)] of \(total) from \(targetID.uuidString.prefix(8))")
+        return ToolExecutionOutcome(content: payload, isError: false, approvalState: .notRequired, durationMilliseconds: duration)
+    }
+
     private func executeComputerUse(
         _ call: ProviderToolCall,
         onUpdate: @escaping UpdateHandler
@@ -3684,6 +3967,20 @@ final class ToolExecutor {
 
         enum CodingKeys: String, CodingKey {
             case callID = "call_id"
+        }
+    }
+
+    private struct ConversationReadArguments: Decodable {
+        let conversationID: String
+        let offset: Int?
+        let limit: Int?
+        let includeToolCalls: Bool?
+
+        enum CodingKeys: String, CodingKey {
+            case conversationID = "conversation_id"
+            case offset
+            case limit
+            case includeToolCalls = "include_tool_calls"
         }
     }
 

@@ -1,11 +1,5 @@
 import Foundation
 
-/// Execution route governing Computer Use runtime engine selection.
-public enum ComputerUseExecutionRoute: String, Sendable, Codable {
-    case v2Dogfood = "v2_dogfood"
-    case v2Production = "v2_production"
-}
-
 /// Validation errors for v0.2 action inputs.
 public enum ComputerUseV2ActionValidationError: LocalizedError, Equatable, Sendable {
     case unsupportedAction(String)
@@ -262,11 +256,11 @@ public struct ComputerUseV2ToolDefinition: Sendable, Equatable {
 
     public static let shared = ComputerUseV2ToolDefinition(
         name: "computer_use",
-        description: "Operate macOS apps in the background using accessibility elements or a window screenshot. launch_app opens an app; capture observes its window. Use references (e1, e2, ...) from the most recent result. Request include_screenshot on capture to see the window, then use x and y from that image only when an element is unavailable. A screenshot is valid for one click. Each app asks the user for permission once per conversation. Password managers, Keychain, System Settings and password fields are off limits: ask the user to do those steps. list_windows needs a pid or target_app. If an app launches without a window, use capture(target_app) instead of launching again.",
+        description: "Operate macOS apps in the background using accessibility elements or a window screenshot. launch_app opens an app; capture observes its window. Use references (e1, e2, ...) from the most recent result. Request include_screenshot on capture to see the window, then use x and y from that image only when an element is unavailable. A screenshot is valid for one click. Use type only with a focused text input. In Full Access mode, non-sensitive apps are allowed automatically; otherwise approving an app remembers it until revoked in Settings. Password managers, Keychain, System Settings and password fields are off limits: ask the user to do those steps. list_windows needs a pid or target_app. If a window disappears, check list_windows before retrying. Use capture with target_app and window_id to select a window.",
         properties: [
             "action": .init(type: "string", description: "The action kind: launch_app, list_apps, list_windows, capture, click, double_click, right_click, type, key, set_value, scroll, drag, wait."),
             "target_app": .init(type: "string", description: "Target application bundle identifier (e.g. 'com.apple.calculator') or application name."),
-            "pid": .init(type: "number", description: "Process ID for list_windows or targeting."),
+            "pid": .init(type: "number", description: "Process ID for list_windows. For capture use target_app plus optional window_id."),
             "window_id": .init(type: "number", description: "Window ID for targeting."),
             "element": .init(type: "string", description: "Opaque element reference identifier (e.g. 'e1', 'e2') from current window observation."),
             "text": .init(type: "string", description: "Text content to type into the target element or window."),

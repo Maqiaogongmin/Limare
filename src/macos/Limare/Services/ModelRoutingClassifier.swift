@@ -171,6 +171,8 @@ struct ModelRoutingClassifier {
             case .responsesIncomplete(let reason):
                 if reason == "content_filter" { return .providerContentFiltered(reason: "Provider filtered the response") }
                 return .providerInvocation(reason: "Responses stream incomplete: \(SecretMasker.redactCredentials(reason))", isTransient: false, statusCode: nil)
+            case .streamIdleTimeout:
+                return .providerInvocation(reason: SecretMasker.redactCredentials(clientError.localizedDescription), isTransient: false, statusCode: nil)
             }
         }
         if let urlError = error as? URLError {
@@ -203,13 +205,15 @@ struct ModelRoutingClassifier {
         return .harness(reason: SecretMasker.redactCredentials(error.localizedDescription))
     }
 
+    static let defaultMaxRetries = 2
+
     static func decide(
         failureClass: ModelRoutingFailureClass,
         strategy: FallbackStrategy,
         toolExecutionOccurred: Bool,
         hasCommittedToolCheckpoint: Bool = false,
         currentRetryCount: Int = 0,
-        maxRetries: Int = 2,
+        maxRetries: Int = Self.defaultMaxRetries,
         baseRetryDelay: Double = 0.5
     ) -> RoutingDecision {
         if failureClass == .cancellation {
@@ -226,10 +230,10 @@ struct ModelRoutingClassifier {
                     let delay = baseRetryDelay * Double(nextAttempt)
                     return .retryCurrent(attempt: nextAttempt, delaySeconds: delay, reason: "Retrying transient provider error from committed tool checkpoint")
                 } else {
-                    return .stop(reason: "Fallback suppressed because tool side effects already occurred")
+                    return .stop(reason: "Fallback suppressed because tool execution already occurred")
                 }
             }
-            return .stop(reason: "Fallback suppressed because tool side effects already occurred")
+            return .stop(reason: "Fallback suppressed because tool execution already occurred")
         }
         switch failureClass {
         case .providerContentFiltered: return .stop(reason: "Provider filtered the response")

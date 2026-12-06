@@ -115,9 +115,8 @@ function tokens(count) {
 
 /// A finished Compact command, as the Mac shows it: one quiet line.
 export function finishedCompactionLine(finished) {
-  const saved = Math.max(0, finished.tokensBefore - finished.tokensAfter);
-  return h('div', { class: 'compaction', title: t('The model now reads a summary of the conversation up to here (about %@ → %@ tokens). The transcript is unchanged.', tokens(finished.tokensBefore), tokens(finished.tokensAfter)) },
-    t('Conversation compacted · %@ tokens saved', tokens(saved)));
+  return h('div', { class: 'compaction', title: t('Original transcript about %@ tokens; compacted summary about %@ tokens. Full history is preserved.', tokens(finished.tokensBefore), tokens(finished.tokensAfter)) },
+    t('Conversation compacted · summary ~%@ tokens', tokens(finished.tokensAfter)));
 }
 
 /// The Compact command running or just failed, at the end of the transcript.
@@ -132,4 +131,14 @@ export function currentCompactionLine(current) {
   const line = h('div', { class: 'compaction running' }, h('span', { class: 'spinner' }), label);
   const timer = setInterval(() => { if (line.isConnected) tick(); else clearInterval(timer); }, 1000);
   return line;
+}
+
+/// Auto-load on open / after a page arrives only when content does not yet fill the viewport.
+export function shouldFillViewport({ scrollHeight, clientHeight }) {
+  return clientHeight > 0 && scrollHeight <= clientHeight;
+}
+
+/// Preload earlier messages when the reader scrolls near the top, ignoring programmatic jumps.
+export function shouldPreloadOnScroll({ scrollTop, suppressScrollLoad = false, threshold = 600 }) {
+  return !suppressScrollLoad && scrollTop < threshold;
 }

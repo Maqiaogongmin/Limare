@@ -27,13 +27,8 @@ final class MCPStore {
     private(set) var authorityState: MCPAuthorityState = .storageUnavailable
     private(set) var configurationRevision: UInt64 = 0
     private(set) var operationReceipts: [MCPHostOperationReceipt] = []
-    /// stdio and Streamable HTTP run on the pinned official SDK in deps/swift-sdk (blueprint §4, §21).
-    nonisolated static let productionSDKAdmitted = true
     /// SDK OAuth stays closed until the official SDK meets the blueprint's OAuth gate items.
     nonisolated static let oauthAdmitted = false
-    var runtimeAdmissionMessage: String? {
-        Self.productionSDKAdmitted ? nil : String(localized: "MCP protocol activation is gated on a qualified official Swift SDK release. Configuration is preserved.")
-    }
 
     @ObservationIgnored private var controlRecords: (any MCPControlRecordStoring)?
     @ObservationIgnored private var authorityLease: MCPAuthorityLease?
@@ -1178,20 +1173,8 @@ final class MCPStore {
     private func performRefreshTools(for serverID: String, generation: Int) async {
         defer { refreshCredentialPresence(for: serverID) }
         guard authorityState == .ready else { return }
-        #if DEBUG
-        let isInjectedDiscovery = toolDiscoveryProvider != nil
-        #else
-        let isInjectedDiscovery = false
-        #endif
         if let server = servers.first(where: { $0.id == serverID }), server.requiresReview {
             statuses[serverID] = .failed(message: "Imported fields await review in Settings before this server can connect.", kind: .other)
-            toolsByServer.removeValue(forKey: serverID)
-            instructionsByServer.removeValue(forKey: serverID)
-            discoveredGenerations.removeValue(forKey: serverID)
-            return
-        }
-        guard Self.productionSDKAdmitted || isInjectedDiscovery else {
-            statuses[serverID] = .configSaved
             toolsByServer.removeValue(forKey: serverID)
             instructionsByServer.removeValue(forKey: serverID)
             discoveredGenerations.removeValue(forKey: serverID)

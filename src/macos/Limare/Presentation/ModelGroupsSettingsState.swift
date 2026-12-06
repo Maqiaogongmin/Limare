@@ -140,7 +140,7 @@ final class ModelGroupsSettingsState {
         return "\(countStr) · \(stratStr)"
     }
 
-    func roleBadges(for group: ModelGroup, store: ModelGroupStore, speechServices: SpeechServiceProfileStore? = nil) -> [String] {
+    func roleBadges(for group: ModelGroup, store: ModelGroupStore) -> [String] {
         var badges: [String] = []
         if store.defaultPrimaryGroupId == group.id {
             badges.append(String(localized: "Chat"))
@@ -150,12 +150,6 @@ final class ModelGroupsSettingsState {
         }
         if store.visionGroupId == group.id {
             badges.append(String(localized: "Images"))
-        }
-        if store.voiceInputGroupId == group.id && speechServices?.activeASRProfile == nil {
-            badges.append(String(localized: "Voice In"))
-        }
-        if store.voiceOutputGroupId == group.id && speechServices?.activeTTSProfile == nil {
-            badges.append(String(localized: "Voice Out"))
         }
         return badges
     }
@@ -178,12 +172,6 @@ final class ModelGroupsSettingsState {
             }
             if store.visionGroupId == group.id {
                 roles.append((String(localized: "Images"), .visionInput))
-            }
-            if store.voiceInputGroupId == group.id {
-                roles.append((String(localized: "Voice In"), .voiceInputASR))
-            }
-            if store.voiceOutputGroupId == group.id {
-                roles.append((String(localized: "Voice Out"), .voiceOutputTTS))
             }
         } else {
             roles = [(String(localized: "Chat"), .chat)]
@@ -247,30 +235,6 @@ final class ModelGroupsSettingsState {
             }
         }
         return names
-    }
-
-    // MARK: - Voice Fallback Helpers
-
-    func voiceInputStatus(for groupID: String?, store: ModelGroupStore, providers: [ProviderConfiguration]) -> String? {
-        guard let groupID, let group = store.group(for: groupID) else {
-            return nil
-        }
-        let candidates = store.voiceInputCandidates(for: group, providers: providers)
-        if candidates.isEmpty {
-            return String(localized: "This group currently has no compatible speech recognition models. Limare will use System Speech.")
-        }
-        return nil
-    }
-
-    func voiceOutputStatus(for groupID: String?, store: ModelGroupStore, providers: [ProviderConfiguration]) -> String? {
-        guard let groupID, let group = store.group(for: groupID) else {
-            return nil
-        }
-        let candidates = store.voiceOutputCandidates(for: group, providers: providers)
-        if candidates.isEmpty {
-            return String(localized: "This group currently has no compatible text-to-speech models. Limare will use System Voice.")
-        }
-        return nil
     }
 
     // MARK: - Images Capability Helper

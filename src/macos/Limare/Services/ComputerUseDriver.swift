@@ -10,7 +10,8 @@ import AppKit
 /// zero approval UX, and zero task verdict logic.
 public protocol ComputerUseDriver: Sendable {
     func prepareRunSession(runID: UUID) async throws -> ComputerUseDriverRunSession
-    func finishRunSession(runID: UUID) async throws
+    @discardableResult
+    func finishRunSession(runID: UUID) async throws -> Bool
     func drainSessionDiagnostics(runID: UUID) async -> [String]
     func finishConversationSessions(conversationID: UUID, createdBefore: Date) async
     func finishAllRunSessions() async
@@ -31,6 +32,9 @@ public protocol ComputerUseDriver: Sendable {
 
     /// Stage 2: Lists visible windows for a specific target process.
     func listWindows(pid: Int) async throws -> [WindowInfo]
+
+    /// Returns the localized display name if the bundle identifier is installed, or nil if not installed.
+    func installedApplicationName(bundleID: String) async -> String?
 
     /// Stage 2: Launches an application by bundle identifier, optionally suppressing activation.
     func launchApplication(bundleID: String, background: Bool) async throws -> ApplicationLaunchResult
@@ -67,10 +71,6 @@ public protocol ComputerUseDriver: Sendable {
 
     /// Stage 7: Drags from one element to another within the target window.
     func drag(from: ComputerUseElementRef, to: ComputerUseElementRef, deliveryMode: String?) async throws -> ComputerUseDriverActionResult
-
-    /// Stage 8: Governed foreground activation of a target window.
-    /// Strictly tracked and governed; never stealthily steals focus.
-    func activateWindow(target: WindowTarget) async throws -> Bool
 }
 
 /// Immutable execution scope propagated by the authoritative engine, never by tool arguments.
@@ -106,19 +106,11 @@ public extension ComputerUseDriver {
         ComputerUseDriverRunSession(runID: runID, publicSessionLabel: "limare-" + runID.uuidString.lowercased(),
             transportGeneration: await readiness().currentGeneration ?? 0, generation: 1, ensure: .active)
     }
-    func finishRunSession(runID: UUID) async throws {}
+    @discardableResult
+    func finishRunSession(runID: UUID) async throws -> Bool { false }
     func drainSessionDiagnostics(runID: UUID) async -> [String] { [] }
     func finishConversationSessions(conversationID: UUID, createdBefore: Date) async {}
     func finishAllRunSessions() async {}
-
-    func activateWindow(target: WindowTarget) async throws -> Bool {
-        #if canImport(AppKit)
-        if let app = NSRunningApplication(processIdentifier: pid_t(target.pid)) {
-            return app.activate(options: [])
-        }
-        #endif
-        return true
-    }
 
     func click(element: ComputerUseElementRef, deliveryMode: String?) async throws -> ComputerUseDriverActionResult {
         try await click(element: element)

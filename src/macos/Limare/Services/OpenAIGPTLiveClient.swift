@@ -109,29 +109,11 @@ public struct GPTLiveAudioFormat: Codable, Equatable, Sendable {
 
 public enum GPTLiveDelegationConfig: Equatable, Sendable {
     case client
-    case responses(model: String, instructions: String? = nil, toolJSONPayloads: [Data] = [])
 
     func toDictionary() -> [String: Any] {
         switch self {
         case .client:
             return ["type": "client"]
-        case .responses(let model, let instructions, let toolJSONPayloads):
-            var responsesObj: [String: Any] = ["model": model]
-            if let instructions, !instructions.isEmpty {
-                responsesObj["instructions"] = instructions
-            }
-            if !toolJSONPayloads.isEmpty {
-                let parsedTools = toolJSONPayloads.compactMap {
-                    try? JSONSerialization.jsonObject(with: $0) as? [String: Any]
-                }
-                if !parsedTools.isEmpty {
-                    responsesObj["tools"] = parsedTools
-                }
-            }
-            return [
-                "type": "responses",
-                "responses": responsesObj,
-            ]
         }
     }
 }
@@ -176,8 +158,6 @@ public enum GPTLiveClientEvent: Equatable, Sendable {
     case inputAudioMuted(eventID: String = "evt_\(UUID().uuidString.prefix(8))")
     case inputAudioUnmuted(eventID: String = "evt_\(UUID().uuidString.prefix(8))")
     case commentaryAppend(eventID: String = "evt_\(UUID().uuidString.prefix(8))", delegationID: String?, content: String)
-    case sessionUpdate(eventID: String = "evt_\(UUID().uuidString.prefix(8))", instructions: String? = nil, voice: String? = nil)
-    case rawJSON(Data)
 
     public func encodedJSONData() throws -> Data {
         let dict: [String: Any]
@@ -232,17 +212,6 @@ public enum GPTLiveClientEvent: Equatable, Sendable {
                 payload["delegation_id"] = NSNull()
             }
             dict = payload
-        case .sessionUpdate(let eventID, let instructions, let voice):
-            var sessionObj: [String: Any] = [:]
-            if let instructions { sessionObj["instructions"] = instructions }
-            if let voice { sessionObj["audio"] = ["output": ["voice": voice]] }
-            dict = [
-                "type": "session.update",
-                "event_id": eventID,
-                "session": sessionObj,
-            ]
-        case .rawJSON(let data):
-            return data
         }
         guard JSONSerialization.isValidJSONObject(dict),
               let data = try? JSONSerialization.data(withJSONObject: dict, options: []) else {

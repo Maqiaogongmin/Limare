@@ -43,6 +43,7 @@ export class Composer {
     this.connection = connection;
     this.conversationID = conversationID;
     this.isActive = isActive;
+    this.sendMode = localStorage.getItem('streamingSendMode') === 'steer' ? 'steer' : 'queue';
     this.attachments = []; // { key, name, size, progress, status: uploading|ready|failed, id, message, connectionID }
     this.sending = false;
     // New conversation only. `model` null = Limare's default; `thinking` undefined = the model's default.
@@ -220,13 +221,16 @@ export class Composer {
     const live = this.connection.isLive;
     const hasContent = this.input.value.trim() !== '' || this.readyAttachmentIDs().length > 0;
     const disabled = !live || this.sending || this.uploading || !hasContent;
-    if (this.conversationID && this.isActive()) {
-      this.send.append(
-        h('button', { type: 'button', class: 'small', disabled, onclick: () => this.submit('steer') }, t('Steer')),
-        h('button', { type: 'button', class: 'small primary', disabled, onclick: () => this.submit('queue') }, t('Queue')));
-    } else {
-      this.send.append(h('button', { type: 'button', class: 'send-button primary', 'aria-label': t('Send'), disabled, onclick: () => this.submit('send') }, icon('up', 20)));
+    const active = this.conversationID && this.isActive();
+    if (active) {
+      this.send.append(h('button', { type: 'button', class: 'small', onclick: () => {
+        this.sendMode = this.sendMode === 'queue' ? 'steer' : 'queue';
+        localStorage.setItem('streamingSendMode', this.sendMode);
+        this.renderSend();
+      } }, this.sendMode === 'queue' ? t('Queue') : t('Steer'), ' ⇄'));
     }
+    this.send.append(h('button', { type: 'button', class: 'send-button primary', 'aria-label': t('Send'), disabled,
+      onclick: () => this.submit(active ? this.sendMode : 'send') }, icon('up', 20)));
   }
 
   showError(code) {

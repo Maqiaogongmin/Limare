@@ -29,7 +29,7 @@ enum ComposerMentionParser {
         return ComposerMentionQuery(tokenRange: at..<draft.endIndex, query: query, directoryPart: directoryPart, namePrefix: namePrefix)
     }
 
-    /// The draft with the token replaced by `@` and the candidate's absolute path. A file is
+    /// Replace the token with `@` and the candidate's absolute path or conversation ID. A file is
     /// followed by a space, which ends the token and closes the menu, as in Claude Code; a
     /// directory ends with "/", so the menu goes on listing its contents.
     static func insertion(of candidate: ComposerMentionCandidate, into draft: String, query: ComposerMentionQuery) -> String {
@@ -39,7 +39,7 @@ enum ComposerMentionParser {
 }
 
 struct ComposerMentionCandidate: Identifiable, Equatable {
-    /// Absolute path.
+    /// Absolute file path or conversation UUID.
     let id: String
     let name: String
     let relativePath: String
@@ -48,6 +48,49 @@ struct ComposerMentionCandidate: Identifiable, Equatable {
 
 enum ComposerMentionProvider {
     static let listingLimit = 200
+
+    /// Build a compact request-time index for explicitly mentioned `@<uuid>` conversations without mutating the user bubble.
+    @MainActor
+    static func conversationReferenceIndex(
+        for text: String,
+        conversations: [ConversationRecord],
+        excluding current: UUID?,
+        summaryLoader: ((UUID) -> String?)? = nil
+    ) -> String? {
+        guard text.contains("@") else { return nil }
+        var sections: [String] = []
+        var seen = Set<UUID>()
+        for match in text.matches(of: #/(?:^|\s)@([0-9a-fA-F-]{36})(?![a-zA-Z0-9_-])/#) {
+            guard let id = UUID(uuidString: String(match.1)), id != current, seen.insert(id).inserted,
+                  let record = conversations.first(where: { $0.id == id && !$0.isNativeDelegationChild }) else { continue }
+            let meaningful = record.messages.filter {
+                $0.isUserPrompt || ($0.role == .assistant && !$0.content.isEmpty)
+            }
+            var lines: [String] = [
+                "- \(record.displayTitle) (conversation_id: \(id.uuidString), messages: \(meaningful.count))"
+            ]
+            if let summary = summaryLoader?(id)?.trimmingCharacters(in: .whitespacesAndNewlines), !summary.isEmpty {
+                let boundedSummary = summary.count > 800 ? String(summary.prefix(800)) + "…" : summary
+                lines.append("  summary: \(boundedSummary)")
+            }
+            for message in meaningful.suffix(2) {
+                let role = message.isUserPrompt ? "user" : "assistant"
+                let normalized = message.content
+                    .replacingOccurrences(of: "\r\n", with: " ")
+                    .replacingOccurrences(of: "\n", with: " ")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                let bounded = normalized.count > 240 ? String(normalized.prefix(240)) + "…" : normalized
+                lines.append("  recent \(role): \(bounded)")
+            }
+            sections.append(lines.joined(separator: "\n"))
+        }
+        guard !sections.isEmpty else { return nil }
+        return """
+        [Referenced conversations]
+        \(sections.joined(separator: "\n"))
+        Call conversation_read(conversation_id: "<uuid>") if you need earlier messages, tool activity, or full details from a referenced conversation.
+        """
+    }
 
     /// Entries of one workspace directory (never a recursive scan) whose names match the
     /// prefix: names starting with it, then names containing it; directories first within

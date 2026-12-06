@@ -70,8 +70,8 @@ final class SubagentCoordinator {
 
     /// Claude Code's Explore and Codex's explorer investigate with the shell (git log, grep, builds)
     /// as well as file reads; the shell runs under the parent's permission rules.
-    static let researchTools: Set<String> = ["file_read", "file_list", "file_search", "read_image", "tool_result_read", "shell_execute"]
-    static let excludedFromChildren: Set<String> = ["delegate_task", "delegation_control", "computer_use", "ask_user_question", "schedule_manage"]
+    static let researchTools: Set<String> = BuiltInToolCatalog.researchToolNames
+    static let excludedFromChildren: Set<String> = BuiltInToolCatalog.excludedFromChildrenNames
 
     /// Research investigates (and browses when the task allows the web) without the file
     /// editing tools; coding gets the parent's tools. No child delegates further or drives the desktop.
@@ -175,9 +175,18 @@ final class SubagentCoordinator {
     /// still running at the end of the allowance gets the same grace to finish.
     static func finalTurnGrace(_ allowance: TimeInterval) -> TimeInterval { min(90, max(1, allowance / 4)) }
 
+    static func hardStopDate(started: Date, allowance: TimeInterval, finalTurnSentAt: Date?) -> Date {
+        if let sent = finalTurnSentAt {
+            return max(
+                started.addingTimeInterval(allowance),
+                sent.addingTimeInterval(finalTurnGrace(allowance))
+            )
+        }
+        return started.addingTimeInterval(allowance + finalTurnGrace(allowance))
+    }
+
     private func hardStop(runID: UUID, started: Date, allowance: TimeInterval) -> Date {
-        if let sent = finalTurnSentAt[runID] { return sent.addingTimeInterval(Self.finalTurnGrace(allowance)) }
-        return started.addingTimeInterval(allowance + Self.finalTurnGrace(allowance))
+        Self.hardStopDate(started: started, allowance: allowance, finalTurnSentAt: finalTurnSentAt[runID])
     }
 
     /// The next request has to be the last: one request is left, the tool calls are used up, or
@@ -281,9 +290,15 @@ final class SubagentCoordinator {
         }
         guard let task = store.task(runID: runID), task.status == .running else { return }
         let wroteFinalTurn = finalTurnRuns.contains(runID) && status == .completed
-        // Only a run that ended on its own wrote a report: its delegation_result or last text.
-        // Text from a run that was stopped is an interim remark, never presented as a report.
-        var report = stagedResults[runID] ?? (status == .completed ? lastText[runID].map { SubagentResult(summary: $0, partial: false) } : nil)
+        let timedOutInFinalTurn = status != .completed && limitStoppedRuns.contains(runID) && finalTurnDispatched.contains(runID)
+        // A run that ended on its own wrote a report (delegation_result or last text).
+        // A run stopped mid-final-turn at its time limit keeps any already-streamed final-turn
+        // prose (excluding synthetic stop notices) as a partial report; earlier interim text is never promoted.
+        var report = stagedResults[runID]
+            ?? (status == .completed ? lastText[runID].map { SubagentResult(summary: $0, partial: false) } : nil)
+            ?? (timedOutInFinalTurn ? streamedFinalTurnText(for: task.childConversationID).map {
+                SubagentResult(summary: $0, partial: true, openItems: ["Stopped at its time limit while writing the final report; output may be truncated."])
+            } : nil)
         if wroteFinalTurn { report?.partial = true; report?.openItems.append("Written at its limit; it may be incomplete.") }
         if status != .completed { report?.partial = true }
         let cancelled = cancelRequested.remove(task.id) != nil
@@ -296,12 +311,27 @@ final class SubagentCoordinator {
         case .cancelled where cancelled:
             finish(task.id, status: .cancelled, result: evidence, failure: String(localized: "Cancelled."))
         default:
-            let reason = limitStoppedRuns.contains(runID) ? String(localized: "Stopped at its time limit before it wrote a report.")
-                : (error ?? String(localized: "The run stopped (\(status.rawValue))."))
+            let reason: String
+            if limitStoppedRuns.contains(runID) {
+                reason = report != nil
+                    ? String(localized: "Reached its time limit while writing the final report; partial report recovered.")
+                    : String(localized: "Stopped at its time limit before it wrote a report.")
+            } else {
+                reason = error ?? String(localized: "The run stopped (\(status.rawValue)).")
+            }
             finish(task.id, status: .failed, result: evidence, failure: reason)
         }
         if !cancelled { deliver(task.id) }
         pump()
+    }
+
+    private func streamedFinalTurnText(for childConversationID: UUID) -> String? {
+        guard let last = conversations.conversations.first(where: { $0.id == childConversationID })?.messages.last,
+              last.role == .assistant,
+              last.runtimeNotice == nil,
+              last.toolCalls.isEmpty else { return nil }
+        let trimmed = last.content.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
     }
 
     /// What a child that wrote no report leaves the parent: what it did and its last words.

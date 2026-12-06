@@ -130,6 +130,14 @@ final class RuntimeRecoveryStore {
     /// Conversations whose run this launch found interrupted (not ones reconciled earlier).
     private(set) var newlyInterrupted: Set<UUID> = []
 
+    static let maximumTerminalRuns = 50
+
+    private static func prunedTerminalRuns(_ runs: [UUID: ActiveRunRecoveryRecord]) -> [UUID: ActiveRunRecoveryRecord] {
+        guard runs.count > maximumTerminalRuns else { return runs }
+        let kept = runs.sorted { $0.value.updatedAt > $1.value.updatedAt }.prefix(maximumTerminalRuns)
+        return Dictionary(uniqueKeysWithValues: kept.map { ($0.key, $0.value) })
+    }
+
     func reconcileStartupState() -> (interruptedRuns: [UUID: ActiveRunRecoveryRecord], recoveredQueues: [UUID: [QueuedConversationInput]]) {
         guard fileManager.fileExists(atPath: recoveryFileURL.path) else {
             return ([:], [:])
@@ -168,7 +176,7 @@ final class RuntimeRecoveryStore {
         }
 
         self.interruptedRuns = interrupted
-        self.terminalRuns = snapshot.terminalRuns
+        self.terminalRuns = Self.prunedTerminalRuns(snapshot.terminalRuns)
         self.queues = snapshot.queues
         self.activeRuns = [:]
 
@@ -253,7 +261,7 @@ final class RuntimeRecoveryStore {
     ) throws {
         guard let record = activeRuns[conversationID], record.runID == runID else { return }
         let previousActive = activeRuns[conversationID]
-        let previousTerminal = terminalRuns[runID]
+        let previousTerminalRuns = terminalRuns
 
         var terminalRecord = record
         terminalRecord.lastKnownStatus = status
@@ -262,6 +270,7 @@ final class RuntimeRecoveryStore {
 
         activeRuns.removeValue(forKey: conversationID)
         terminalRuns[runID] = terminalRecord
+        terminalRuns = Self.prunedTerminalRuns(terminalRuns)
 
         do {
             try persistSnapshot()
@@ -270,11 +279,7 @@ final class RuntimeRecoveryStore {
             if let previousActive {
                 activeRuns[conversationID] = previousActive
             }
-            if let previousTerminal {
-                terminalRuns[runID] = previousTerminal
-            } else {
-                terminalRuns.removeValue(forKey: runID)
-            }
+            terminalRuns = previousTerminalRuns
             throw error
         }
     }

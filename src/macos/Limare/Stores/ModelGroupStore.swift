@@ -11,12 +11,6 @@ final class ModelGroupStore {
     var defaultSubGroupId: String? {
         didSet { persist() }
     }
-    var voiceInputGroupId: String? {
-        didSet { persist() }
-    }
-    var voiceOutputGroupId: String? {
-        didSet { persist() }
-    }
     var visionGroupId: String? {
         didSet { persist() }
     }
@@ -73,8 +67,6 @@ final class ModelGroupStore {
         groups.removeAll { $0.id == id }
         if defaultPrimaryGroupId == id { defaultPrimaryGroupId = nil }
         if defaultSubGroupId == id { defaultSubGroupId = nil }
-        if voiceInputGroupId == id { voiceInputGroupId = nil }
-        if voiceOutputGroupId == id { voiceOutputGroupId = nil }
         if visionGroupId == id { visionGroupId = nil }
         agentLoopGroupIds.removeAll { $0 == id }
         persist()
@@ -123,15 +115,12 @@ final class ModelGroupStore {
 
     public enum ModelTaskKind: String, Sendable, CaseIterable, Equatable {
         case chat
-        case voiceOutputTTS
-        case voiceInputASR
         case visionInput
     }
 
     public enum TaskMemberReadiness: Equatable, Sendable {
         case ready(task: ModelTaskKind)
         case capabilityUnknown(task: ModelTaskKind)
-        case protocolUnsupported(task: ModelTaskKind, reason: String)
         case credentialMissing(task: ModelTaskKind)
         case modelRemoved(task: ModelTaskKind)
         case notReady(task: ModelTaskKind, reason: String)
@@ -146,8 +135,6 @@ final class ModelGroupStore {
             case .ready(let task):
                 switch task {
                 case .chat: return String(localized: "Ready for Chat")
-                case .voiceOutputTTS: return String(localized: "Ready for Voice Output")
-                case .voiceInputASR: return String(localized: "Ready for Voice In")
                 case .visionInput: return String(localized: "Ready for Images")
                 }
             case .capabilityUnknown(let task):
@@ -155,8 +142,6 @@ final class ModelGroupStore {
                 case .chat: return String(localized: "Chat capability unverified")
                 default: return String(localized: "Capability Unknown")
                 }
-            case .protocolUnsupported:
-                return String(localized: "Protocol Unsupported")
             case .credentialMissing(let task):
                 switch task {
                 case .chat: return String(localized: "API Key missing")
@@ -176,7 +161,6 @@ final class ModelGroupStore {
             switch self {
             case .ready: return "Ready"
             case .capabilityUnknown: return "Capability unknown"
-            case .protocolUnsupported(_, let reason): return reason
             case .credentialMissing: return "Credential missing"
             case .modelRemoved: return "Model removed"
             case .notReady(_, let reason): return reason
@@ -255,10 +239,6 @@ final class ModelGroupStore {
             return (.credentialMissing(task: task), provider, model)
         }
 
-        if provider.authenticationMode == .oauth && task == .voiceOutputTTS {
-            return (.notReady(task: .voiceOutputTTS, reason: String(localized: "OAuth does not authorize speech synthesis (API Key required)")), provider, model)
-        }
-
         switch task {
         case .chat:
             if LiveVoiceRouting.isLiveVoiceModel(model.id) {
@@ -272,33 +252,6 @@ final class ModelGroupStore {
                 }
             } else {
                 return (.capabilityUnknown(task: .chat), provider, model)
-            }
-
-        case .voiceOutputTTS:
-            if model.modality != nil {
-                guard isDedicatedTTS(model) else {
-                    return (.notReady(task: .voiceOutputTTS, reason: String(localized: "Model does not have TTS modality (text in + audio out)")), provider, model)
-                }
-            } else {
-                return (.capabilityUnknown(task: .voiceOutputTTS), provider, model)
-            }
-
-            let route = VoiceOutputRouting.route(provider: provider, modelID: model.id)
-            switch route {
-            case .protocolUnsupported(let reason):
-                return (.protocolUnsupported(task: .voiceOutputTTS, reason: reason), provider, model)
-            case .geminiNativeInteractions, .openAIAudioSpeech:
-                return (.ready(task: .voiceOutputTTS), provider, model)
-            }
-
-        case .voiceInputASR:
-            if model.modality != nil {
-                guard isDedicatedASR(model) else {
-                    return (.notReady(task: .voiceInputASR, reason: String(localized: "Model does not have speech recognition modality")), provider, model)
-                }
-                return (.ready(task: .voiceInputASR), provider, model)
-            } else {
-                return (.capabilityUnknown(task: .voiceInputASR), provider, model)
             }
 
         case .visionInput:
@@ -475,68 +428,6 @@ final class ModelGroupStore {
         return result
     }
 
-    func voiceInputCandidates(
-        for group: ModelGroup,
-        providers: [ProviderConfiguration],
-        sessionSeed: Int = 0
-    ) -> [(provider: ProviderConfiguration, modelID: String, entryId: String)] {
-        var result: [(provider: ProviderConfiguration, modelID: String, entryId: String)] = []
-        for entryId in group.memberEntryIds {
-            guard let parsed = ModelGroup.parseEntryId(entryId),
-                  let prov = providers.first(where: { $0.id == parsed.providerID }),
-                  prov.authenticationMode == .none || prov.hasStoredSecret,
-                  let model = prov.models.first(where: { $0.id == parsed.modelID }),
-                  !parsed.modelID.isEmpty else {
-                continue
-            }
-            guard isDedicatedASR(model) else {
-                continue
-            }
-            result.append((prov, parsed.modelID, entryId))
-        }
-        guard !result.isEmpty else { return [] }
-
-        switch group.strategy {
-        case .fallback:
-            return result
-        case .loadBalance:
-            if result.count <= 1 { return result }
-            let startIndex = abs(sessionSeed) % result.count
-            return Array(result[startIndex...] + result[..<startIndex])
-        }
-    }
-
-    func voiceOutputCandidates(
-        for group: ModelGroup,
-        providers: [ProviderConfiguration],
-        sessionSeed: Int = 0
-    ) -> [(provider: ProviderConfiguration, modelID: String, entryId: String)] {
-        var result: [(provider: ProviderConfiguration, modelID: String, entryId: String)] = []
-        for entryId in group.memberEntryIds {
-            let taskEval = Self.evaluateMemberTaskEligibility(
-                entryId: entryId,
-                task: .voiceOutputTTS,
-                providers: providers
-            )
-            guard taskEval.readiness.isReady,
-                  let prov = taskEval.provider,
-                  let model = taskEval.model else {
-                continue
-            }
-            result.append((prov, model.id, entryId))
-        }
-        guard !result.isEmpty else { return [] }
-
-        switch group.strategy {
-        case .fallback:
-            return result
-        case .loadBalance:
-            if result.count <= 1 { return result }
-            let startIndex = abs(sessionSeed) % result.count
-            return Array(result[startIndex...] + result[..<startIndex])
-        }
-    }
-
     func resolveInitial(
         for group: ModelGroup,
         sessionId: String,
@@ -666,8 +557,6 @@ final class ModelGroupStore {
             self.groups = file.groups
             self.defaultPrimaryGroupId = file.defaultPrimaryGroupId
             self.defaultSubGroupId = file.defaultSubGroupId
-            self.voiceInputGroupId = file.voiceInputGroupId
-            self.voiceOutputGroupId = file.voiceOutputGroupId
             self.visionGroupId = file.visionGroupId
             self.agentLoopModelEntryIds = file.agentLoopModelEntryIds
             self.agentLoopGroupIds = file.agentLoopGroupIds
@@ -681,8 +570,6 @@ final class ModelGroupStore {
             groups: groups,
             defaultPrimaryGroupId: defaultPrimaryGroupId,
             defaultSubGroupId: defaultSubGroupId,
-            voiceInputGroupId: voiceInputGroupId,
-            voiceOutputGroupId: voiceOutputGroupId,
             visionGroupId: visionGroupId,
             agentLoopModelEntryIds: agentLoopModelEntryIds,
             agentLoopGroupIds: agentLoopGroupIds

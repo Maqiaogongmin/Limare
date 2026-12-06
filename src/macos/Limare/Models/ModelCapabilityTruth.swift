@@ -6,8 +6,6 @@ public enum CapabilityTruth: String, Sendable, Codable, CaseIterable, Equatable 
     case unknown
 }
 
-public typealias ModalityTruth = CapabilityTruth
-
 public struct ModelModalitiesTruth: Sendable, Equatable {
     public var textInput: CapabilityTruth
     public var imageInput: CapabilityTruth

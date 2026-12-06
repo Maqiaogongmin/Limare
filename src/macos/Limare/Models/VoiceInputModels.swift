@@ -27,8 +27,6 @@ public struct VoiceTranscriptionResult: Equatable, Sendable {
 public enum VoiceInputError: LocalizedError, Equatable, Sendable {
     case emptyAudio
     case audioTooShort(Double)
-    case audioTooLong(Double)
-    case audioTooLarge(Int64)
     case recordingFailed(String)
     case systemSpeechPermissionDenied
     case systemSpeechRestricted
@@ -37,7 +35,6 @@ public enum VoiceInputError: LocalizedError, Equatable, Sendable {
     case transcriptionFailed(String)
     case networkError(String)
     case emptyTranscription
-    case cancelled
 
     public var errorDescription: String? {
         switch self {
@@ -45,10 +42,6 @@ public enum VoiceInputError: LocalizedError, Equatable, Sendable {
             return String(localized: "No audio was recorded.")
         case .audioTooShort(let duration):
             return String(format: "Audio recording was too short (%.2fs). Please speak longer.", duration)
-        case .audioTooLong(let duration):
-            return String(format: "Audio recording exceeded maximum limit of %.0fs.", duration)
-        case .audioTooLarge(let bytes):
-            return String(localized: "Audio recording exceeded maximum size limit (\(bytes) bytes).")
         case .recordingFailed(let reason):
             return String(localized: "Microphone recording failed: \(reason)")
         case .systemSpeechPermissionDenied:
@@ -65,8 +58,6 @@ public enum VoiceInputError: LocalizedError, Equatable, Sendable {
             return String(localized: "Network error during voice transcription: \(reason)")
         case .emptyTranscription:
             return String(localized: "No speech was recognized.")
-        case .cancelled:
-            return String(localized: "Voice transcription was cancelled.")
         }
     }
 }

@@ -10,6 +10,7 @@ struct ComposerThinkingPresentationState: Equatable, Sendable {
     let displayLabel: String
     let menuGroupDefaultLabel: String?
     let isGroupSource: Bool
+    let offLabel: String
 
     init(
         isVisible: Bool,
@@ -20,7 +21,8 @@ struct ComposerThinkingPresentationState: Equatable, Sendable {
         groupDefaultLevel: ThinkingLevel?,
         displayLabel: String,
         menuGroupDefaultLabel: String?,
-        isGroupSource: Bool
+        isGroupSource: Bool,
+        offLabel: String = String(localized: "Model Default")
     ) {
         self.isVisible = isVisible
         self.isEnabled = isEnabled
@@ -31,6 +33,7 @@ struct ComposerThinkingPresentationState: Equatable, Sendable {
         self.displayLabel = displayLabel
         self.menuGroupDefaultLabel = menuGroupDefaultLabel
         self.isGroupSource = isGroupSource
+        self.offLabel = offLabel
     }
 }
 
@@ -116,7 +119,7 @@ enum ConversationThinkingResolver {
         guard !state.isVisible, let requested = state.requestedOverride, requested != .off else { return state }
         return ComposerThinkingPresentationState(isVisible: true, isEnabled: true, requestedOverride: requested,
             effectiveLevel: .off, availableLevels: [.off], groupDefaultLevel: nil,
-            displayLabel: "\(requested.displayName) → \(offLabel)", menuGroupDefaultLabel: nil, isGroupSource: false)
+            displayLabel: "\(requested.displayName) → \(offLabel)", menuGroupDefaultLabel: nil, isGroupSource: false, offLabel: offLabel)
     }
 
     // MARK: - Presentation State Resolution (Composer UI)
@@ -163,6 +166,8 @@ enum ConversationThinkingResolver {
                 )
             }
 
+            let offLabel = ProviderThinkingResolution.offLabel(model: model, provider: provider)
+
             // Confirmed non-reasoning model
             if model.supportsReasoning == false {
                 return revealingUnexecutableOverride(ComposerThinkingPresentationState(
@@ -174,8 +179,9 @@ enum ConversationThinkingResolver {
                     groupDefaultLevel: nil,
                     displayLabel: ThinkingLevel.off.displayName,
                     menuGroupDefaultLabel: nil,
-                    isGroupSource: false
-                ), offLabel: ProviderThinkingResolution.offLabel(model: model, provider: provider))
+                    isGroupSource: false,
+                    offLabel: offLabel
+                ), offLabel: offLabel)
             }
 
             // Unknown capability (supportsReasoning == nil): safe policy per Section 21
@@ -191,15 +197,16 @@ enum ConversationThinkingResolver {
                     groupDefaultLevel: nil,
                     displayLabel: effective.displayName,
                     menuGroupDefaultLabel: nil,
-                    isGroupSource: false
-                ), offLabel: ProviderThinkingResolution.offLabel(model: model, provider: provider))
+                    isGroupSource: false,
+                    offLabel: offLabel
+                ), offLabel: offLabel)
             }
 
             // Models with no adjustable tiers expose no fictional strength selector.
             if model.declaresNoEffortTiers == true && (model.reasoningEffortValues?.isEmpty ?? true) {
                 return revealingUnexecutableOverride(ComposerThinkingPresentationState(isVisible: false, isEnabled: false,
                     requestedOverride: requestedOverride, effectiveLevel: .off, availableLevels: [],
-                    groupDefaultLevel: nil, displayLabel: "Model Default", menuGroupDefaultLabel: nil, isGroupSource: false), offLabel: ProviderThinkingResolution.offLabel(model: model, provider: provider))
+                    groupDefaultLevel: nil, displayLabel: offLabel, menuGroupDefaultLabel: nil, isGroupSource: false, offLabel: offLabel), offLabel: offLabel)
             }
             let available = ProviderThinkingResolution.supportedLevels(for: model, provider: provider)
             let effective = requestedOverride.map { clampToAvailable($0, available: available) } ?? .off
@@ -211,10 +218,11 @@ enum ConversationThinkingResolver {
                 effectiveLevel: effective,
                 availableLevels: available,
                 groupDefaultLevel: nil,
-                displayLabel: effective == .off ? ProviderThinkingResolution.offLabel(model: model, provider: provider) : (requestedOverride == nil || effective == requestedOverride ? effective.displayName : "\(requestedOverride!.displayName) → \(effective.displayName)"),
+                displayLabel: effective == .off ? offLabel : (requestedOverride == nil || effective == requestedOverride ? effective.displayName : "\(requestedOverride!.displayName) → \(effective.displayName)"),
                 menuGroupDefaultLabel: nil,
-                isGroupSource: false
-            ), offLabel: ProviderThinkingResolution.offLabel(model: model, provider: provider))
+                isGroupSource: false,
+                offLabel: offLabel
+            ), offLabel: offLabel)
 
         case .group(let groupID):
             guard let group = modelGroups?.group(for: groupID) else {

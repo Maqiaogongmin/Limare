@@ -307,7 +307,7 @@ enum OpenAIResponsesRequestBuilder {
             if provider.authenticationSelection.credentialKind == .oauthAccessToken {
                 payload["tools"] = [["type": "namespace", "name": "limare", "description": "Limare local tools", "tools": convertedTools]]
             } else { payload["tools"] = convertedTools }
-            payload["tool_choice"] = "auto"
+            payload["tool_choice"] = options.disableToolCalls ? "none" : "auto"
         }
 
         // 4. max_output_tokens
@@ -337,18 +337,7 @@ enum OpenAIResponsesRequestBuilder {
     }
 
     private static func resolveResponsesEffort(model: ProviderModel?, level: ThinkingLevel) -> String {
-        let requestedStr: String
-        switch level {
-        case .minimal: requestedStr = "minimal"
-        case .low: requestedStr = "low"
-        case .medium: requestedStr = "medium"
-        case .high: requestedStr = "high"
-        case .xhigh: requestedStr = "xhigh"
-        case .max: requestedStr = "max"
-        case .ultra: requestedStr = "unsupported-harness-intent"
-        case .off: requestedStr = "none"
-        }
-
+        let requestedStr = ThinkingRuleResolver.wireEffort(for: level)
         if let declaredTiers = model?.reasoningEffortValues, !declaredTiers.isEmpty {
             return ThinkingRuleResolver.clampEffort(requestedStr, to: declaredTiers)
         }
@@ -362,12 +351,8 @@ enum OpenAIResponsesRequestBuilder {
             return nil
         }
         // If official OpenAI or Ark/Doubao
-        let lowerBase = provider.baseURL.lowercased()
-        if lowerBase.contains("api.openai.com") {
+        if provider.isOfficialOpenAIEndpoint {
             return "none"
-        }
-        if lowerBase.contains("volces.com") || lowerBase.contains("volcengine") {
-            return nil // Minimal is a positive tier, not an off action.
         }
         return nil
     }

@@ -236,6 +236,7 @@ final class SkillStore {
     }
 
     func setWorkspaceURL(_ url: URL?) {
+        guard url?.standardizedFileURL != currentWorkspaceURL?.standardizedFileURL else { return }
         currentWorkspaceURL = url
         performScan(workspaceURL: url)
     }
@@ -254,11 +255,13 @@ final class SkillStore {
         let disabledIDs = Set(defaults.stringArray(forKey: disabledKey) ?? [])
         let scanned = scanner.scan(workspaceURL: workspaceURL)
 
-        skills = scanned.map { skill in
+        let nextSkills = scanned.map { skill in
             var copy = skill
             copy.isEnabled = !disabledIDs.contains(skill.id)
             return copy
         }
+        guard nextSkills != skills else { return }
+        skills = nextSkills
 
         let workspaceCount = skills.filter { $0.location.isWorkspace }.count
         let globalCount = skills.count - workspaceCount

@@ -113,9 +113,9 @@ public enum BrowserDOMScripts {
 
     public static let getReadableScript = """
     const candidateSelectors = [
-        'article',
         '[role="main"]',
         'main',
+        'article',
         '.post-content',
         '.article-body',
         '.entry-content',
@@ -125,6 +125,15 @@ public enum BrowserDOMScripts {
     let target = null;
     let matchedSelector = null;
     for (let i = 0; i < candidateSelectors.length; i++) {
+        if (candidateSelectors[i] === 'article') {
+            const articles = Array.from(document.querySelectorAll('article')).filter(el =>
+                window.getComputedStyle(el).display !== 'none' && (el.innerText || '').trim().length > 0
+            );
+            if (articles.length !== 1) continue;
+            target = articles[0];
+            matchedSelector = 'article';
+            break;
+        }
         const found = document.querySelector(candidateSelectors[i]);
         if (found && window.getComputedStyle(found).display !== 'none' && (found.innerText || '').trim().length > 0) {
             target = found;

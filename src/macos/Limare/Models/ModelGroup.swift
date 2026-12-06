@@ -118,8 +118,6 @@ struct ModelGroupConfigFile: Codable, Sendable {
     var groups: [ModelGroup]
     var defaultPrimaryGroupId: String?
     var defaultSubGroupId: String?
-    var voiceInputGroupId: String?
-    var voiceOutputGroupId: String?
     var visionGroupId: String?
     var agentLoopModelEntryIds: [String]
     var agentLoopGroupIds: [String]
@@ -128,8 +126,6 @@ struct ModelGroupConfigFile: Codable, Sendable {
         groups: [ModelGroup] = [],
         defaultPrimaryGroupId: String? = nil,
         defaultSubGroupId: String? = nil,
-        voiceInputGroupId: String? = nil,
-        voiceOutputGroupId: String? = nil,
         visionGroupId: String? = nil,
         agentLoopModelEntryIds: [String] = [],
         agentLoopGroupIds: [String] = []
@@ -137,15 +133,13 @@ struct ModelGroupConfigFile: Codable, Sendable {
         self.groups = groups
         self.defaultPrimaryGroupId = defaultPrimaryGroupId
         self.defaultSubGroupId = defaultSubGroupId
-        self.voiceInputGroupId = voiceInputGroupId
-        self.voiceOutputGroupId = voiceOutputGroupId
         self.visionGroupId = visionGroupId
         self.agentLoopModelEntryIds = agentLoopModelEntryIds
         self.agentLoopGroupIds = agentLoopGroupIds
     }
 
     private enum CodingKeys: String, CodingKey {
-        case groups, defaultPrimaryGroupId, defaultSubGroupId, voiceInputGroupId, voiceOutputGroupId
+        case groups, defaultPrimaryGroupId, defaultSubGroupId
         case visionGroupId, agentLoopModelEntryIds, agentLoopGroupIds
     }
 
@@ -154,8 +148,6 @@ struct ModelGroupConfigFile: Codable, Sendable {
         groups = try container.decodeIfPresent([ModelGroup].self, forKey: .groups) ?? []
         defaultPrimaryGroupId = try container.decodeIfPresent(String.self, forKey: .defaultPrimaryGroupId)
         defaultSubGroupId = try container.decodeIfPresent(String.self, forKey: .defaultSubGroupId)
-        voiceInputGroupId = try container.decodeIfPresent(String.self, forKey: .voiceInputGroupId)
-        voiceOutputGroupId = try container.decodeIfPresent(String.self, forKey: .voiceOutputGroupId)
         visionGroupId = try container.decodeIfPresent(String.self, forKey: .visionGroupId)
         agentLoopModelEntryIds = try container.decodeIfPresent([String].self, forKey: .agentLoopModelEntryIds) ?? []
         agentLoopGroupIds = try container.decodeIfPresent([String].self, forKey: .agentLoopGroupIds) ?? []

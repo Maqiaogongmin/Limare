@@ -217,17 +217,6 @@ enum ToolMechanicalTerminalFact: Codable, Sendable, Equatable {
         }
         return (sourceRef, artifactRef, attemptID, materialized, reopened)
     }
-
-    /// Bounded Computer Use mechanical terminal metadata, or nil when not a Computer Use fact.
-    var computerUseTerminal: (
-        status: ComputerUseActionResultStatus,
-        actionKind: ComputerUseActionKind,
-        osEventStarted: Bool,
-        transientReleaseOutcome: ComputerUseTransientReleaseOutcome?
-    )? {
-        guard case .computerUse(let status, let kind, let osEventStarted, let releaseOutcome) = self else { return nil }
-        return (status, kind, osEventStarted, releaseOutcome)
-    }
 }
 
 struct ToolExecutionOutcome: Sendable {
@@ -402,5 +391,13 @@ extension ToolCallRecord {
         if state.isTerminal, questionResolution == nil, let resolution = outcome.questionResolution {
             questionResolution = resolution
         }
+    }
+
+    static func deduplicatedResultParts(_ parts: [ToolResultPart]?, matchingOutput output: String) -> [ToolResultPart]? {
+        guard let parts, !parts.isEmpty else { return nil }
+        if parts.count == 1, case .text(let text) = parts[0], text == output {
+            return nil
+        }
+        return parts
     }
 }

@@ -19,9 +19,22 @@ enum FileReadWindow {
         }
     }
 
-    static func apply(_ content: String, offset: Double?, limit: Double?, maximumBytes: Int) -> Result<String, Failure> {
+    static func parseBounds(offset: Double?, limit: Double?) -> Result<(start: Int, count: Int), Failure> {
         guard let start = whole(offset, default: 1) else { return .failure(.invalidOffset) }
         guard let count = whole(limit, default: Int.max) else { return .failure(.invalidLimit) }
+        return .success((start, count))
+    }
+
+    static func apply(_ content: String, offset: Double?, limit: Double?, maximumBytes: Int) -> Result<String, Failure> {
+        let start: Int
+        let count: Int
+        switch parseBounds(offset: offset, limit: limit) {
+        case .success(let bounds):
+            start = bounds.start
+            count = bounds.count
+        case .failure(let failure):
+            return .failure(failure)
+        }
         if offset == nil, limit == nil, content.utf8.count <= maximumBytes { return .success(content) }
 
         var lines = content.components(separatedBy: "\n")
@@ -64,7 +77,7 @@ enum FileReadWindow {
     }
 
     /// The longest start of `line` within `maximumBytes`, never splitting a character.
-    private static func prefix(_ line: String, maximumBytes: Int) -> String {
+    static func prefix(_ line: String, maximumBytes: Int) -> String {
         var used = 0
         var end = line.startIndex
         for character in line {

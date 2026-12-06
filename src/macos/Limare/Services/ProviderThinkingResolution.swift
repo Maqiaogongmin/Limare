@@ -80,12 +80,9 @@ struct ProviderThinkingResolution: Sendable, Equatable {
         if id.hasPrefix("gpt-5.5") { return ["low", "medium", "high", "xhigh"] }
         if id.hasPrefix("gpt-5.6") { return ["low", "medium", "high", "xhigh", "max"] }
         if id.contains("mimo") || id.contains("agnes") || id.contains("seed-") || id.contains("doubao") { return ["low", "medium", "high"] }
-        if id.contains("deepseek-v4") { return ["high", "max"] }
+        if id.contains("deepseek-v4") || id.contains("deepseek-flash") { return ["high", "max"] }
         // Native budget/toggle controls are already covered by the mother's wire golden tests.
         if id.contains("qwen") { return ["low", "medium", "high"] }
-        if id.hasPrefix("claude-opus-4-7") || id.hasPrefix("claude-opus-4-8") || id.hasPrefix("claude-opus-5") || id.hasPrefix("claude-fable-5") {
-            return ["low", "medium", "high", "xhigh", "max"]
-        }
         if id.hasPrefix("claude") { return ["low", "medium", "high", "xhigh", "max"] }
         return nil
     }
@@ -113,9 +110,37 @@ struct ProviderThinkingResolution: Sendable, Equatable {
     }
 
     static func offLabel(model: ProviderModel?, provider: ProviderConfiguration) -> String {
-        if provider.providerIdentity == .kimiCode && model?.declaresNoEffortTiers != true { return String(localized: "Off (K2.8 Preview)") }
-        if model?.reasoningEffortValues?.contains(where: { ["none", "off", "disabled"].contains($0) }) == true { return "Off" }
-        if provider.protocolAdapter == .geminiNative && model?.id.lowercased().contains("gemini-2.5-flash") == true { return "Off" }
+        guard let model else { return String(localized: "Model Default") }
+        if projectsWire(provider.protocolAdapter) {
+            let cap = ChatInferenceOptions(model: model).resolvedMaxOutputTokens()
+            if let control = wireControl(for: .off, model: model, provider: provider, maxTokens: cap),
+               control != Data("{}".utf8) {
+                return ThinkingLevel.off.displayName
+            }
+            return String(localized: "Model Default")
+        }
+        if provider.providerIdentity == .kimiCode {
+            if provider.protocolAdapter == .anthropicMessages {
+                return (model.reasoningEffortValues?.isEmpty == false)
+                    ? ThinkingLevel.off.displayName
+                    : String(localized: "Model Default")
+            }
+            if model.supportsReasoning == true && model.declaresNoEffortTiers != true {
+                return ThinkingLevel.off.displayName
+            }
+        }
+        if model.supportsReasoning != false,
+           model.reasoningEffortValues?.contains(where: { ["none", "off", "disabled"].contains($0.lowercased()) }) == true {
+            return ThinkingLevel.off.displayName
+        }
+        if provider.protocolAdapter == .geminiNative {
+            let id = model.id.lowercased()
+            let noThinkingSuffixes = ["-tts", "-image", "-embedding", "-vision"]
+            if !noThinkingSuffixes.contains(where: { id.hasSuffix($0) || id.contains("\($0)-") }),
+               id.contains("gemini-2.5-flash") && !id.contains("lite") {
+                return ThinkingLevel.off.displayName
+            }
+        }
         return String(localized: "Model Default")
     }
 }

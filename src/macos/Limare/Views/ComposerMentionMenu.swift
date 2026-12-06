@@ -12,14 +12,15 @@ struct ComposerMentionMenu: View {
         ComposerMenuScroller(selection: selection) {
             ForEach(Array(candidates.enumerated()), id: \.element.id) { index, candidate in
                 HStack(spacing: AppSpacing.small) {
-                    Image(systemName: candidate.isDirectory ? "folder" : "doc")
+                    Image(systemName: candidate.isDirectory ? "folder" : (candidate.relativePath.isEmpty ? "bubble.left" : "doc"))
                         .foregroundStyle(.secondary)
                         .frame(width: 16)
                     Text(candidate.name)
                         .font(.body)
                         .lineLimit(1)
                         .truncationMode(.middle)
-                    let directory = (candidate.relativePath as NSString).deletingLastPathComponent
+                    let directory = candidate.relativePath.isEmpty ? String(candidate.id.prefix(8)) :
+                        (candidate.relativePath as NSString).deletingLastPathComponent
                     if !directory.isEmpty {
                         Text(directory)
                             .font(.subheadline)

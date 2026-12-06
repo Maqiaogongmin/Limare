@@ -43,52 +43,24 @@ public enum HookHandlerAvailability: String, Sendable, Equatable {
 @MainActor
 @Observable
 final class HooksSettingsState {
-    var presentedSourceID: UUID?
-    var reviewSource: HookSource?
     var managementRoute: HookManagementRoute = .overview
-    var searchText: String = ""
     var isAdvancedExpanded: Bool = false
     var pendingDeleteSourceID: UUID?
-    var importErrorMessage: String?
-    var importErrorDetails: String?
 
     init(
-        presentedSourceID: UUID? = nil,
-        reviewSource: HookSource? = nil,
         managementRoute: HookManagementRoute = .overview,
-        searchText: String = "",
         isAdvancedExpanded: Bool = false,
-        pendingDeleteSourceID: UUID? = nil,
-        importErrorMessage: String? = nil,
-        importErrorDetails: String? = nil
+        pendingDeleteSourceID: UUID? = nil
     ) {
-        self.presentedSourceID = presentedSourceID
-        self.reviewSource = reviewSource
         self.managementRoute = managementRoute
-        self.searchText = searchText
         self.isAdvancedExpanded = isAdvancedExpanded
         self.pendingDeleteSourceID = pendingDeleteSourceID
-        self.importErrorMessage = importErrorMessage
-        self.importErrorDetails = importErrorDetails
     }
 
     func resetSheetState() {
-        presentedSourceID = nil
         managementRoute = .overview
         isAdvancedExpanded = false
         pendingDeleteSourceID = nil
-    }
-
-    func filteredSources(from allSources: [HookSource]) -> [HookSource] {
-        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        if query.isEmpty { return allSources }
-        return allSources.filter { source in
-            source.name.localizedCaseInsensitiveContains(query)
-                || (source.description ?? "").localizedCaseInsensitiveContains(query)
-                || source.configURL.path.localizedCaseInsensitiveContains(query)
-                || source.sourceKind.displayName.localizedCaseInsensitiveContains(query)
-                || source.config.hooks.keys.contains { friendlyEventName(for: $0).localizedCaseInsensitiveContains(query) || $0.localizedCaseInsensitiveContains(query) }
-        }
     }
 
     func friendlyEventName(for rawKey: String) -> String {
@@ -153,35 +125,6 @@ final class HooksSettingsState {
             return .disabledByUser
         }
         return .available
-    }
-
-    func automationCounts(for source: HookSource) -> (available: Int, unavailable: Int, total: Int) {
-        var available = 0
-        var total = 0
-        for (eventKey, groups) in source.config.hooks {
-            for group in groups {
-                for hook in group.hooks {
-                    total += 1
-                    let status = automationPresentationStatus(source: source, eventKey: eventKey, hook: hook)
-                    if status == .available {
-                        available += 1
-                    }
-                }
-            }
-        }
-        let unavailable = total - available
-        return (available: available, unavailable: unavailable, total: total)
-    }
-
-    func automationSummaryText(for source: HookSource) -> String {
-        let counts = automationCounts(for: source)
-        if counts.total == 0 {
-            return String(localized: "No automations")
-        }
-        if counts.unavailable == 0 {
-            return String(localized: "\(counts.available) automations")
-        }
-        return String(localized: "\(counts.available) available · \(counts.unavailable) unavailable")
     }
 
     func overviewEventBullets(for source: HookSource) -> [String] {

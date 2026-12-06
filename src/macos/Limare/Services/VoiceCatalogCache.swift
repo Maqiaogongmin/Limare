@@ -47,13 +47,7 @@ final class VoiceCatalogCache {
         var fetchedAt: Date
     }
 
-    struct ModelEntry {
-        var items: [DiscoveredSpeechModel]
-        var fetchedAt: Date
-    }
-
     private var voiceEntries: [CacheKey: VoiceEntry] = [:]
-    private var modelEntries: [CacheKey: ModelEntry] = [:]
     private let nowProvider: () -> Date
 
     init(nowProvider: @escaping () -> Date = { Date() }) {
@@ -71,24 +65,6 @@ final class VoiceCatalogCache {
 
     func storeVoices(_ entry: VoiceEntry, for key: CacheKey) {
         voiceEntries[key] = entry
-    }
-
-    func models(for key: CacheKey) -> [DiscoveredSpeechModel]? {
-        guard let entry = modelEntries[key] else { return nil }
-        guard nowProvider().timeIntervalSince(entry.fetchedAt) < Self.ttl else {
-            modelEntries.removeValue(forKey: key)
-            return nil
-        }
-        return entry.items
-    }
-
-    func storeModels(_ items: [DiscoveredSpeechModel], for key: CacheKey) {
-        modelEntries[key] = ModelEntry(items: items, fetchedAt: nowProvider())
-    }
-
-    func clearAll() {
-        voiceEntries.removeAll()
-        modelEntries.removeAll()
     }
 
     nonisolated static func keyPrefix(apiKey: String?) -> String {

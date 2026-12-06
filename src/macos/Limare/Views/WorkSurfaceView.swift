@@ -32,6 +32,9 @@ public struct WorkSurfaceView: View {
                 case .voiceTranscript:
                     VoiceTranscriptSurfaceView(recordID: UUID(uuidString: activeTab.contentID))
                         .id(activeTab.id)
+                case .subagents:
+                    SubagentsSurfaceView()
+                        .id(activeTab.id)
                 }
             } else {
                 WorkSurfaceLauncherView()

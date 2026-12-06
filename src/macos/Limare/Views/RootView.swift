@@ -348,11 +348,6 @@ private struct PermissionApprovalView: View {
                         appState.permissions.resolvePendingApproval(id: approval.id, approved: true, rememberMCPTool: true)
                     }
                 }
-                if let site = approval.browserSite, approval.conversationID != nil {
-                    Button("Allow \(site) for This Conversation") {
-                        appState.permissions.resolvePendingApproval(id: approval.id, approved: true, rememberBrowserSite: true)
-                    }
-                }
                 Button("Allow Once") {
                     appState.permissions.resolvePendingApproval(id: approval.id, approved: true)
                 }

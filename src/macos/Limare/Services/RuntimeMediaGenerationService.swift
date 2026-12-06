@@ -158,7 +158,7 @@ final class RuntimeMediaGenerationService {
         guard !trimmedPrompt.isEmpty else {
             throw RuntimeModelUseError.emptyPrompt
         }
-        guard prompt.count <= 50_000 else {
+        guard prompt.count <= RuntimeModelUseService.maxPromptCharacters else {
             throw RuntimeModelUseError.promptTooLarge
         }
 

@@ -13,18 +13,14 @@ public enum SpeechServicePresetCatalog {
     }
 
     public static func livePreset(for protocolKind: LiveVoiceProtocol) -> SpeechServiceSpecExport? {
-        let targetID: String
-        switch protocolKind {
-        case .geminiLive:
-            targetID = "google-gemini"
-        case .openAIRealtime, .openAIGPTLive:
-            targetID = "openai"
-        case .xAIRealtime:
-            targetID = "xai"
-        case .qwenOmniRealtime:
-            targetID = "dashscope"
+        if protocolKind == .openAIGPTLive {
+            return preset(id: "openai")
         }
-        return preset(id: targetID) ?? presets.first { $0.live?.protocolKind == protocolKind }
+        return presets.first { $0.live?.protocolKind == protocolKind }
+    }
+
+    public static func supportsExistingProviderBinding(presetID: String?) -> Bool {
+        presetID == "openai-compatible"
     }
 
     public static func suggestedModels(
@@ -33,7 +29,7 @@ public enum SpeechServicePresetCatalog {
         keyPath: KeyPath<PresetCatalogSuggestions, [String]>
     ) -> [String] {
         let remote = presetID.flatMap { SpeechCatalogSuggestionsUpdater.shared.currentSuggestions()[$0]?[keyPath: keyPath] } ?? []
-        return mergeUniqueStrings(remote, capabilityBase)
+        return mergeUniqueStrings(remote.isEmpty ? capabilityBase : remote, [])
     }
 
     public static func suggestedVoices(
@@ -42,14 +38,14 @@ public enum SpeechServicePresetCatalog {
         keyPath: KeyPath<PresetCatalogSuggestions, [SpeechVoiceOption]>
     ) -> [SpeechVoiceOption] {
         let remote = presetID.flatMap { SpeechCatalogSuggestionsUpdater.shared.currentSuggestions()[$0]?[keyPath: keyPath] } ?? []
-        return mergeUniqueVoices(remote, capabilityBase)
+        return mergeUniqueVoices(remote.isEmpty ? capabilityBase : remote, [])
     }
 
     public static func makeProfile(
         from preset: SpeechServiceSpecExport,
         existingProviderID: UUID? = nil
     ) -> SpeechServiceProfile {
-        let useExisting = preset.presetID == "openai-compatible" && existingProviderID != nil
+        let useExisting = supportsExistingProviderBinding(presetID: preset.presetID) && existingProviderID != nil
         return SpeechServiceProfile(
             id: UUID(),
             name: preset.displayName,
@@ -119,14 +115,8 @@ public enum SpeechServicePresetCatalog {
     }
 
     /// Loads presets strictly from the trusted app bundle (or relative workspace path in CLI tests). Never downloads from remote.
-    static func loadPresets(fromExplicitURL explicitURL: URL? = nil) -> [SpeechServiceSpecExport] {
+    static func loadPresets() -> [SpeechServiceSpecExport] {
         let decoder = JSONDecoder()
-
-        if let explicitURL,
-           let data = try? Data(contentsOf: explicitURL),
-           let parsed = try? decoder.decode([SpeechServiceSpecExport].self, from: data) {
-            return parsed
-        }
 
         if let bundled = Bundle.main.url(forResource: "speech-service-presets", withExtension: "json"),
            let data = try? Data(contentsOf: bundled),

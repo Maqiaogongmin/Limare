@@ -20,6 +20,51 @@ public enum LiveVoiceProtocol: String, Codable, CaseIterable, Equatable, Sendabl
         }
     }
 
+    public var emitsTurnCompleted: Bool {
+        switch self {
+        case .geminiLive, .openAIRealtime, .xAIRealtime, .qwenOmniRealtime:
+            return true
+        case .openAIGPTLive:
+            return false
+        }
+    }
+
+    public var supportsSessionResumption: Bool {
+        switch self {
+        case .geminiLive:
+            return true
+        case .openAIGPTLive, .openAIRealtime, .xAIRealtime, .qwenOmniRealtime:
+            return false
+        }
+    }
+
+    public var supportsOutputTruncation: Bool {
+        switch self {
+        case .openAIRealtime, .xAIRealtime:
+            return true
+        case .openAIGPTLive, .geminiLive, .qwenOmniRealtime:
+            return false
+        }
+    }
+
+    public var appendsV1Suffix: Bool {
+        switch self {
+        case .openAIGPTLive, .geminiLive, .openAIRealtime, .xAIRealtime:
+            return true
+        case .qwenOmniRealtime:
+            return false
+        }
+    }
+
+    public var usesDelegationCommentary: Bool {
+        switch self {
+        case .openAIGPTLive:
+            return true
+        case .geminiLive, .openAIRealtime, .xAIRealtime, .qwenOmniRealtime:
+            return false
+        }
+    }
+
     public var displayName: String {
         switch self {
         case .openAIGPTLive:
@@ -56,28 +101,13 @@ public enum LiveVoiceProtocol: String, Codable, CaseIterable, Equatable, Sendabl
     public var defaultBaseURL: String {
         switch self {
         case .geminiLive:
-            return "https://generativelanguage.googleapis.com/v1beta"
+            return "https://generativelanguage.googleapis.com"
         case .openAIRealtime, .openAIGPTLive:
             return "https://api.openai.com"
         case .xAIRealtime:
             return "https://api.x.ai"
         case .qwenOmniRealtime:
             return "https://dashscope.aliyuncs.com"
-        }
-    }
-
-    public var defaultModelID: String {
-        switch self {
-        case .geminiLive:
-            return "gemini-3.8-live"
-        case .openAIRealtime:
-            return "gpt-realtime"
-        case .openAIGPTLive:
-            return "gpt-live-1.1"
-        case .xAIRealtime:
-            return "grok-voice-latest"
-        case .qwenOmniRealtime:
-            return "qwen-omni-turbo-realtime"
         }
     }
 
@@ -94,19 +124,6 @@ public enum LiveVoiceProtocol: String, Codable, CaseIterable, Equatable, Sendabl
         case .qwenOmniRealtime:
             return OpenAIRealtimeAdapter.defaultVoice(for: .qwenOmniRealtime)
         }
-    }
-
-    public var suggestedModels: [String] {
-        let presetModels = SpeechServicePresetCatalog.livePreset(for: self)?.live?.suggestedModels ?? []
-        if !presetModels.isEmpty {
-            return presetModels
-        }
-        return [defaultModelID]
-    }
-
-    public var suggestedVoices: [(id: String, label: String)] {
-        let presetVoices = SpeechServicePresetCatalog.livePreset(for: self)?.live?.suggestedVoices ?? []
-        return presetVoices.map { ($0.id, $0.label) }
     }
 
     public var protocolSummary: String {
@@ -226,7 +243,7 @@ public enum LiveVoiceRouting {
             return .supported(.geminiLive)
 
         case .openAIGPTLive, .openAIRealtime, .xAIRealtime, .qwenOmniRealtime:
-            if provider.baseURL.lowercased().contains("generativelanguage.googleapis.com") {
+            if provider.isGoogleGeminiEndpoint {
                 return .unsupported(
                     reason: String(localized: "Google Gemini endpoints do not support \(proto.displayName) sessions.")
                 )

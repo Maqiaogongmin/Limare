@@ -46,6 +46,7 @@ enum ProviderClientError: LocalizedError, Equatable {
     /// An error object sent inside an accepted (HTTP 2xx) stream. It carries no HTTP status:
     /// the request was taken and the stream broke, so only `code` says whether a retry can help.
     case streamError(code: String?, message: String)
+    case streamIdleTimeout(seconds: Int)
 
     var errorDescription: String? {
         switch self {
@@ -65,11 +66,15 @@ enum ProviderClientError: LocalizedError, Equatable {
             String(localized: "Responses stream incomplete: \(reason)")
         case .streamError(let code, let message):
             code.map { String(localized: "Provider stream error [\($0)]: \(message)") } ?? String(localized: "Provider stream error: \(message)")
+        case .streamIdleTimeout(let seconds):
+            String(localized: "Provider stream timed out after \(seconds) seconds without output.")
         }
     }
 }
 
 enum ProviderHTTPRetrySignal {
+    static let maximumRetryAfterSeconds: Double = 120
+
     // Some gateways report temporary admission failures as HTTP 400 and put
     // the retry interval in the error body instead of the Retry-After header.
     static func delayFromMessage(_ message: String) -> Double? {
@@ -77,7 +82,7 @@ enum ProviderHTTPRetrySignal {
         guard let expression = try? NSRegularExpression(pattern: pattern, options: .caseInsensitive),
               let match = expression.firstMatch(in: message, range: NSRange(message.startIndex..., in: message)),
               let range = Range(match.range(at: 1), in: message),
-              let seconds = Double(message[range]), seconds <= 120 else { return nil }
+              let seconds = Double(message[range]), seconds <= maximumRetryAfterSeconds else { return nil }
         return max(1, seconds)
     }
 }
@@ -136,7 +141,10 @@ private final class ParameterCompatibility: @unchecked Sendable {
 }
 
 struct OpenAICompatibleClient: ProviderClient {
+    static let defaultStreamIdleTimeoutSeconds: TimeInterval = 180
+
     private let session: URLSession
+    private let streamIdleTimeout: TimeInterval
     private var credentialResolver: (@Sendable (ProviderConfiguration) async throws -> String)?
     private var usageRecorder: UsageRecorder?
     private let streamUsageCompatibility: StreamUsageCompatibility
@@ -150,8 +158,12 @@ struct OpenAICompatibleClient: ProviderClient {
         return URLSession(configuration: configuration)
     }()
 
-    init(session: URLSession = OpenAICompatibleClient.productionSession) {
+    init(
+        session: URLSession = OpenAICompatibleClient.productionSession,
+        streamIdleTimeout: TimeInterval = OpenAICompatibleClient.defaultStreamIdleTimeoutSeconds
+    ) {
         self.session = session
+        self.streamIdleTimeout = streamIdleTimeout
         self.credentialResolver = nil
         self.usageRecorder = nil
         self.streamUsageCompatibility = StreamUsageCompatibility()
@@ -322,14 +334,12 @@ struct OpenAICompatibleClient: ProviderClient {
                     record.endedAt = Date(); record.outcome = outcome
                     await usageRecorder.append(record)
                 }
-                let maxTransientAttempts = options.usageKind == .title ? 1 : Self.maximumRequestAttempts
+                let maxTransientAttempts = options.usageKind.maxTransientAttemptsOverride ?? Self.maximumRequestAttempts
                 for attempt in 1...Self.maximumRequestAttempts {
                     let metrics = TransportMetricsRecorder(restrictOAuthResource: provider.authenticationSelection.credentialKind == .oauthAccessToken)
-                    var semanticOutput = false
-                    var retryResponse: HTTPURLResponse?
-                    var usageOptionRejected = false
-                    var rejectedOptionalParam: (name: String, reason: String)? = nil
+                    let attemptState = StreamAttemptState(fallbackPending: fallbackPending)
                     var dispatched = false
+                    let effectiveIdleTimeout = options.usageKind.requestTimeoutSeconds.map { min(streamIdleTimeout, $0) } ?? streamIdleTimeout
                     let capture = UsageAttemptCapture()
                     let callback: @Sendable (ProviderStreamDiagnostics) -> Void = { diagnostics in
                         capture.update(diagnostics)
@@ -352,14 +362,14 @@ struct OpenAICompatibleClient: ProviderClient {
                         switch provider.apiFormat {
                         case .anthropicMessages, .geminiNative:
                             #if canImport(OpenMinisProviders)
-                            try ProviderProductPolicy.validate(provider)
+                            let nativeTools = options.disableToolCalls ? [] : tools
                             var projectionOptions = options
                             projectionOptions.thinkingLevel = .off
                             let projected = try OpenAIChatRequestBuilder.buildPayload(provider: provider, modelID: modelID,
-                                messages: messages, tools: tools, options: projectionOptions,
+                                messages: messages, tools: nativeTools, options: projectionOptions,
                                 attachmentResolver: attachmentResolver, artifactResolver: artifactResolver)
                             let messageData = try JSONSerialization.data(withJSONObject: projected["messages"] ?? [])
-                            let toolData = try JSONEncoder().encode(tools)
+                            let toolData = try JSONEncoder().encode(nativeTools)
                             let matching = messages.compactMap { $0.nativeProtocolMetadata }.filter {
                                 $0.providerID == provider.id && $0.modelID == modelID
                                     && $0.authenticationIdentityID == provider.authenticationSelection.authenticationIdentityID
@@ -387,7 +397,8 @@ struct OpenAICompatibleClient: ProviderClient {
                                 continuationJSON: continuationData, kimiCodeProfile: provider.providerIdentity == .kimiCode,
                                 includePromptCacheControl: !omitCacheControl)
                             ProviderRequestConfigurator.configureHeaders(request: &request, provider: provider, apiKey: apiKey, isChat: true)
-                            await onRequestToolNames?(tools.map(\.function.name))
+                            if let timeout = options.usageKind.requestTimeoutSeconds { request.timeoutInterval = timeout }
+                            await onRequestToolNames?(nativeTools.map(\.function.name))
                             let reportDiagnostics = Self.diagnosticsReporter(callback, provider: provider, modelID: modelID, options: options, request: request)
                             reportDiagnostics?(ProviderStreamDiagnostics())
                             let scope = provider.id.uuidString + ":" + (request.url?.host ?? "")
@@ -395,73 +406,83 @@ struct OpenAICompatibleClient: ProviderClient {
                             try Task.checkCancellation()
                             await onAttemptStarted?(attempt)
                             dispatched = true; record.attemptCount += 1
-                            let (bytes, response) = try await session.bytes(for: request, delegate: metrics)
-                            guard let http = response as? HTTPURLResponse else { throw ProviderClientError.invalidResponse }
-                            retryResponse = http
-                            guard (200..<300).contains(http.statusCode) else {
-                                let body = try await readLimitedBody(bytes: bytes)
-                                if provider.apiFormat == .anthropicMessages, !omitCacheControl, provider.providerIdentity != .kimiCode,
-                                   Self.rejectsParameter(["cache_control"], status: http.statusCode, message: String(decoding: body, as: UTF8.self)) {
-                                    rejectedOptionalParam = ("cache_control", "cache_control_unsupported")
+                            let immutableRequest = request
+                            let idleSession = session
+                            let idleOmitCacheControl = omitCacheControl
+                            let idleReportDiagnostics = reportDiagnostics
+                            try await Self.runWithStreamIdleTimeout(seconds: effectiveIdleTimeout) { touch in
+                                let (bytes, response) = try await idleSession.bytes(for: immutableRequest, delegate: metrics)
+                                guard let http = response as? HTTPURLResponse else { throw ProviderClientError.invalidResponse }
+                                attemptState.retryResponse = http
+                                guard (200..<300).contains(http.statusCode) else {
+                                    let body = try await Self.readLimitedBody(bytes: bytes)
+                                    if provider.apiFormat == .anthropicMessages, !idleOmitCacheControl, provider.providerIdentity != .kimiCode,
+                                       Self.rejectsParameter(["cache_control"], status: http.statusCode, message: String(decoding: body, as: UTF8.self)) {
+                                        attemptState.rejectedOptionalParam = ("cache_control", "cache_control_unsupported")
+                                    }
+                                    throw ProviderClientError.http(status: http.statusCode, message: Self.httpErrorMessage(from: body, status: http.statusCode))
                                 }
-                                throw ProviderClientError.http(status: http.statusCode, message: Self.httpErrorMessage(from: body, status: http.statusCode))
-                            }
-                            let decoder = NativeStreamDecoder(protocol: wire)
-                            var nativeDiagnostics = ProviderStreamDiagnostics(streamOpened: true)
-                            for try await line in bytes.lines {
-                                try Task.checkCancellation()
-                                let decoded: [NativeDecodedEvent]
-                                do { decoded = try decoder.parseLine(line) }
-                                catch {
-                                    if let raw = decoder.latestUsage {
-                                        let usage = ProviderUsageTelemetry(inputTokens: raw.input, outputTokens: raw.output,
-                                            totalTokens: raw.total, cacheReadTokens: raw.cacheRead, cacheWriteTokens: raw.cacheWrite,
-                                            reasoningTokens: raw.reasoning, toolUsePromptTokens: raw.toolUsePrompt)
-                                        if usage.hasAnyValue {
-                                            nativeDiagnostics.usage = nativeDiagnostics.usage?.merged(with: usage) ?? usage
-                                            reportDiagnostics?(nativeDiagnostics)
+                                let decoder = NativeStreamDecoder(protocol: wire)
+                                var nativeDiagnostics = ProviderStreamDiagnostics(streamOpened: true)
+                                for try await line in bytes.lines {
+                                    try Task.checkCancellation()
+                                    let decoded: [NativeDecodedEvent]
+                                    do { decoded = try decoder.parseLine(line) }
+                                    catch {
+                                        if let raw = decoder.latestUsage {
+                                            let usage = ProviderUsageTelemetry(inputTokens: raw.input, outputTokens: raw.output,
+                                                totalTokens: raw.total, cacheReadTokens: raw.cacheRead, cacheWriteTokens: raw.cacheWrite,
+                                                reasoningTokens: raw.reasoning, toolUsePromptTokens: raw.toolUsePrompt)
+                                            if usage.hasAnyValue {
+                                                nativeDiagnostics.usage = nativeDiagnostics.usage?.merged(with: usage) ?? usage
+                                                idleReportDiagnostics?(nativeDiagnostics)
+                                            }
+                                        }
+                                        if case NativeWireError.streamError(let code, let message) = error {
+                                            throw ProviderClientError.streamError(code: code, message: message)
+                                        }
+                                        throw error
+                                    }
+                                    for event in decoded {
+                                        let projectedEvent: AgentStreamEvent?
+                                        switch event {
+                                        case .text(let t):
+                                            nativeDiagnostics.textCharacters += t.count
+                                            projectedEvent = .textDelta(t)
+                                        case .thinking(let t):
+                                            nativeDiagnostics.reasoningCharacters += t.count
+                                            projectedEvent = .reasoningDelta(t)
+                                        case .tool(let i, let id, let name, let args):
+                                            nativeDiagnostics.toolCallEvents += 1
+                                            projectedEvent = .toolCallDelta(index: i, id: id, name: name, arguments: args)
+                                        case .metadata(let data): projectedEvent = .nativeProtocolMetadata(NativeProtocolMetadata(
+                                            providerID: provider.id, modelID: modelID,
+                                            authenticationIdentityID: provider.authenticationSelection.authenticationIdentityID,
+                                            protocolAdapter: provider.apiFormat, payload: data))
+                                        case .completed(let reason):
+                                            nativeDiagnostics.completedReceived = true
+                                            nativeDiagnostics.finishReason = reason
+                                            projectedEvent = .completed(finishReason: reason)
+                                        case .usage(let raw):
+                                            let usage = ProviderUsageTelemetry(inputTokens: raw.input, outputTokens: raw.output,
+                                                totalTokens: raw.total, cacheReadTokens: raw.cacheRead, cacheWriteTokens: raw.cacheWrite,
+                                                reasoningTokens: raw.reasoning, toolUsePromptTokens: raw.toolUsePrompt)
+                                            if usage.hasAnyValue { nativeDiagnostics.usage = nativeDiagnostics.usage?.merged(with: usage) ?? usage }
+                                            projectedEvent = nil
+                                        }
+                                        idleReportDiagnostics?(nativeDiagnostics)
+                                        if let projectedEvent {
+                                            if Self.isSemanticOutput(projectedEvent) {
+                                                attemptState.semanticOutput = true
+                                                touch()
+                                            }
+                                            continuation.yield(projectedEvent)
                                         }
                                     }
-                                    if case NativeWireError.streamError(let code, let message) = error {
-                                        throw ProviderClientError.streamError(code: code, message: message)
-                                    }
-                                    throw error
                                 }
-                                for event in decoded {
-                                    let projectedEvent: AgentStreamEvent?
-                                    switch event {
-                                    case .text(let t):
-                                        nativeDiagnostics.textCharacters += t.count
-                                        projectedEvent = .textDelta(t)
-                                    case .thinking(let t):
-                                        nativeDiagnostics.reasoningCharacters += t.count
-                                        projectedEvent = .reasoningDelta(t)
-                                    case .tool(let i, let id, let name, let args):
-                                        nativeDiagnostics.toolCallEvents += 1
-                                        projectedEvent = .toolCallDelta(index: i, id: id, name: name, arguments: args)
-                                    case .metadata(let data): projectedEvent = .nativeProtocolMetadata(NativeProtocolMetadata(
-                                        providerID: provider.id, modelID: modelID,
-                                        authenticationIdentityID: provider.authenticationSelection.authenticationIdentityID,
-                                        protocolAdapter: provider.apiFormat, payload: data))
-                                    case .completed(let reason):
-                                        nativeDiagnostics.completedReceived = true
-                                        nativeDiagnostics.finishReason = reason
-                                        projectedEvent = .completed(finishReason: reason)
-                                    case .usage(let raw):
-                                        let usage = ProviderUsageTelemetry(inputTokens: raw.input, outputTokens: raw.output,
-                                            totalTokens: raw.total, cacheReadTokens: raw.cacheRead, cacheWriteTokens: raw.cacheWrite,
-                                            reasoningTokens: raw.reasoning, toolUsePromptTokens: raw.toolUsePrompt)
-                                        if usage.hasAnyValue { nativeDiagnostics.usage = nativeDiagnostics.usage?.merged(with: usage) ?? usage }
-                                        projectedEvent = nil
-                                    }
-                                    reportDiagnostics?(nativeDiagnostics)
-                                    if let projectedEvent {
-                                        semanticOutput = semanticOutput || Self.isSemanticOutput(projectedEvent)
-                                        continuation.yield(projectedEvent)
-                                    }
-                                }
+                                try decoder.finish()
                             }
-                            try decoder.finish()
+                            fallbackPending = attemptState.fallbackPending
                             finishAttempt(finished: true)
                             await finishRecord(.completed)
                             continuation.finish()
@@ -472,7 +493,7 @@ struct OpenAICompatibleClient: ProviderClient {
                         case .chatCompletions:
                             var wireProvider = provider
                             if omitUsageOption { wireProvider.requestStreamUsage = false }
-                            let request = try OpenAIChatRequestBuilder.buildURLRequest(
+                            var request = try OpenAIChatRequestBuilder.buildURLRequest(
                                 provider: wireProvider,
                                 apiKey: apiKey,
                                 modelID: modelID,
@@ -482,6 +503,7 @@ struct OpenAICompatibleClient: ProviderClient {
                                 attachmentResolver: attachmentResolver,
                                 artifactResolver: artifactResolver
                             )
+                            if let timeout = options.usageKind.requestTimeoutSeconds { request.timeoutInterval = timeout }
 
                             // Inspect only tool names from the serialized body actually dispatched.
                             if let body = request.httpBody,
@@ -499,53 +521,69 @@ struct OpenAICompatibleClient: ProviderClient {
                             try Task.checkCancellation()
                             await onAttemptStarted?(attempt)
                             dispatched = true; record.attemptCount += 1
-                            let (bytes, response) = try await session.bytes(for: request, delegate: metrics)
-                            guard let http = response as? HTTPURLResponse else {
-                                throw ProviderClientError.invalidResponse
-                            }
-                            retryResponse = http
-                            guard (200..<300).contains(http.statusCode) else {
-                                let body = try await readLimitedBody(bytes: bytes)
-                                var message = Self.httpErrorMessage(from: body, status: http.statusCode)
-                                usageOptionRejected = Self.rejectsStreamUsage(status: http.statusCode, message: String(decoding: body, as: UTF8.self))
-                                if [400, 422].contains(http.statusCode), !omitUsageOption, (provider.requestStreamUsage ?? true),
-                                   !usageOptionRejected {
-                                    message += " " + String(localized: "You can try turning off Request streaming usage in advanced provider settings.")
+                            let immutableRequest = request
+                            let idleSession = session
+                            let idleOmitUsageOption = omitUsageOption
+                            let idleReportDiagnostics = reportDiagnostics
+                            let idleModel = options.model
+                            let idleStreamUsageCompatibility = streamUsageCompatibility
+                            try await Self.runWithStreamIdleTimeout(seconds: effectiveIdleTimeout) { touch in
+                                let (bytes, response) = try await idleSession.bytes(for: immutableRequest, delegate: metrics)
+                                guard let http = response as? HTTPURLResponse else {
+                                    throw ProviderClientError.invalidResponse
                                 }
-                                throw ProviderClientError.http(
-                                    status: http.statusCode,
-                                    message: message
-                                )
-                            }
-                            if fallbackPending {
-                                streamUsageCompatibility.markRejected(provider, generation: compatibilityGeneration)
-                                fallbackPending = false
-                            }
+                                attemptState.retryResponse = http
+                                guard (200..<300).contains(http.statusCode) else {
+                                    let body = try await Self.readLimitedBody(bytes: bytes)
+                                    var message = Self.httpErrorMessage(from: body, status: http.statusCode)
+                                    let rejected = Self.rejectsStreamUsage(status: http.statusCode, message: String(decoding: body, as: UTF8.self))
+                                    attemptState.usageOptionRejected = rejected
+                                    if [400, 422].contains(http.statusCode), !idleOmitUsageOption, (provider.requestStreamUsage ?? true),
+                                       !rejected {
+                                        message += " " + String(localized: "You can try turning off Request streaming usage in advanced provider settings.")
+                                    }
+                                    throw ProviderClientError.http(
+                                        status: http.statusCode,
+                                        message: message
+                                    )
+                                }
+                                if attemptState.fallbackPending {
+                                    idleStreamUsageCompatibility.markRejected(provider, generation: compatibilityGeneration)
+                                    attemptState.fallbackPending = false
+                                }
 
-                            var parser = OpenAIStreamParser(model: options.model)
-                            for try await rawLine in bytes.lines {
-                                try Task.checkCancellation()
-                                let events: [AgentStreamEvent]
-                                do { events = try parser.parseLine(rawLine) }
-                                catch { reportDiagnostics?(parser.diagnostics); throw error }
-                                reportDiagnostics?(parser.diagnostics)
-                                for event in events {
-                                    semanticOutput = semanticOutput || Self.isSemanticOutput(event)
+                                var parser = OpenAIStreamParser(model: idleModel)
+                                for try await rawLine in bytes.lines {
+                                    try Task.checkCancellation()
+                                    let events: [AgentStreamEvent]
+                                    do { events = try parser.parseLine(rawLine) }
+                                    catch { idleReportDiagnostics?(parser.diagnostics); throw error }
+                                    idleReportDiagnostics?(parser.diagnostics)
+                                    for event in events {
+                                        if Self.isSemanticOutput(event) {
+                                            attemptState.semanticOutput = true
+                                            touch()
+                                        }
+                                        continuation.yield(event)
+                                    }
+                                    if parser.isDone {
+                                        break
+                                    }
+                                }
+
+                                let trailing = parser.finish()
+                                idleReportDiagnostics?(parser.diagnostics)
+                                for event in trailing {
+                                    if Self.isSemanticOutput(event) {
+                                        attemptState.semanticOutput = true
+                                        touch()
+                                    }
                                     continuation.yield(event)
                                 }
-                                if parser.isDone {
-                                    break
-                                }
-                            }
 
-                            let trailing = parser.finish()
-                            reportDiagnostics?(parser.diagnostics)
-                            for event in trailing {
-                                semanticOutput = semanticOutput || Self.isSemanticOutput(event)
-                                continuation.yield(event)
+                                guard parser.hasEmittedAnyOutput || parser.diagnostics.streamOpened || parser.diagnostics.completedReceived else { throw ProviderClientError.emptyStream }
                             }
-
-                            guard parser.hasEmittedAnyOutput || parser.diagnostics.streamOpened || parser.diagnostics.completedReceived else { throw ProviderClientError.emptyStream }
+                            fallbackPending = attemptState.fallbackPending
                             finishAttempt(finished: true)
                             await finishRecord(.completed)
                             continuation.finish()
@@ -554,7 +592,7 @@ struct OpenAICompatibleClient: ProviderClient {
                         case .responses:
                             var wireOptions = options
                             if omitPromptCacheKey { wireOptions.promptCacheKey = nil }
-                            let request = try OpenAIResponsesRequestBuilder.buildURLRequest(
+                            var request = try OpenAIResponsesRequestBuilder.buildURLRequest(
                                 provider: provider,
                                 apiKey: apiKey,
                                 modelID: modelID,
@@ -564,6 +602,7 @@ struct OpenAICompatibleClient: ProviderClient {
                                 attachmentResolver: attachmentResolver,
                                 artifactResolver: artifactResolver
                             )
+                            if let timeout = options.usageKind.requestTimeoutSeconds { request.timeoutInterval = timeout }
 
                             // Inspect only tool names from the serialized body actually dispatched.
                             if let body = request.httpBody,
@@ -581,53 +620,72 @@ struct OpenAICompatibleClient: ProviderClient {
                             try Task.checkCancellation()
                             await onAttemptStarted?(attempt)
                             dispatched = true; record.attemptCount += 1
-                            let (bytes, response) = try await session.bytes(for: request, delegate: metrics)
-                            guard let http = response as? HTTPURLResponse else {
-                                throw ProviderClientError.invalidResponse
-                            }
-                            retryResponse = http
-                            guard (200..<300).contains(http.statusCode) else {
-                                let body = try await readLimitedBody(bytes: bytes)
-                                if !omitPromptCacheKey, options.promptCacheKey != nil,
-                                   Self.rejectsParameter(["prompt_cache_key"], status: http.statusCode, message: String(decoding: body, as: UTF8.self)) {
-                                    rejectedOptionalParam = ("prompt_cache_key", "prompt_cache_key_unsupported")
+                            let immutableRequest = request
+                            let idleSession = session
+                            let idleOmitPromptCacheKey = omitPromptCacheKey
+                            let idlePromptCacheKey = options.promptCacheKey
+                            let idleReportDiagnostics = reportDiagnostics
+                            try await Self.runWithStreamIdleTimeout(seconds: effectiveIdleTimeout) { touch in
+                                let (bytes, response) = try await idleSession.bytes(for: immutableRequest, delegate: metrics)
+                                guard let http = response as? HTTPURLResponse else {
+                                    throw ProviderClientError.invalidResponse
                                 }
-                                throw ProviderClientError.http(
-                                    status: http.statusCode,
-                                    message: Self.httpErrorMessage(from: body, status: http.statusCode)
-                                )
-                            }
+                                attemptState.retryResponse = http
+                                guard (200..<300).contains(http.statusCode) else {
+                                    let body = try await Self.readLimitedBody(bytes: bytes)
+                                    if !idleOmitPromptCacheKey, idlePromptCacheKey != nil,
+                                       Self.rejectsParameter(["prompt_cache_key"], status: http.statusCode, message: String(decoding: body, as: UTF8.self)) {
+                                        attemptState.rejectedOptionalParam = ("prompt_cache_key", "prompt_cache_key_unsupported")
+                                    }
+                                    throw ProviderClientError.http(
+                                        status: http.statusCode,
+                                        message: Self.httpErrorMessage(from: body, status: http.statusCode)
+                                    )
+                                }
 
-                            var parser = OpenAIResponsesStreamParser(providerID: provider.id, modelID: modelID)
-                            for try await rawLine in bytes.lines {
-                                try Task.checkCancellation()
-                                let events: [AgentStreamEvent]
-                                do { events = try parser.parseLine(rawLine) }
-                                catch { reportDiagnostics?(parser.diagnostics); throw error }
-                                reportDiagnostics?(parser.diagnostics)
-                                for event in events {
-                                    semanticOutput = semanticOutput || Self.isSemanticOutput(event)
+                                var parser = OpenAIResponsesStreamParser(providerID: provider.id, modelID: modelID)
+                                for try await rawLine in bytes.lines {
+                                    try Task.checkCancellation()
+                                    let events: [AgentStreamEvent]
+                                    do { events = try parser.parseLine(rawLine) }
+                                    catch { idleReportDiagnostics?(parser.diagnostics); throw error }
+                                    idleReportDiagnostics?(parser.diagnostics)
+                                    for event in events {
+                                        if Self.isSemanticOutput(event) {
+                                            attemptState.semanticOutput = true
+                                            touch()
+                                        }
+                                        continuation.yield(event)
+                                    }
+                                    if parser.isDone {
+                                        break
+                                    }
+                                }
+
+                                let trailing = parser.finish()
+                                idleReportDiagnostics?(parser.diagnostics)
+                                for event in trailing {
+                                    if Self.isSemanticOutput(event) {
+                                        attemptState.semanticOutput = true
+                                        touch()
+                                    }
                                     continuation.yield(event)
                                 }
-                                if parser.isDone {
-                                    break
-                                }
-                            }
 
-                            let trailing = parser.finish()
-                            reportDiagnostics?(parser.diagnostics)
-                            for event in trailing {
-                                semanticOutput = semanticOutput || Self.isSemanticOutput(event)
-                                continuation.yield(event)
+                                guard parser.hasEmittedAnyOutput || parser.diagnostics.streamOpened || parser.diagnostics.completedReceived else { throw ProviderClientError.emptyStream }
                             }
-
-                            guard parser.hasEmittedAnyOutput || parser.diagnostics.streamOpened || parser.diagnostics.completedReceived else { throw ProviderClientError.emptyStream }
+                            fallbackPending = attemptState.fallbackPending
                             finishAttempt(finished: true)
                             await finishRecord(.completed)
                             continuation.finish()
                             return
                         }
                     } catch {
+                        fallbackPending = attemptState.fallbackPending
+                        let retryResponse = attemptState.retryResponse
+                        let semanticOutput = attemptState.semanticOutput
+                        let usageOptionRejected = attemptState.usageOptionRejected
+                        var rejectedOptionalParam = attemptState.rejectedOptionalParam
                         let rejectedUsage: Bool
                         if provider.apiFormat == .chatCompletions, !omitUsageOption, (provider.requestStreamUsage ?? true),
                            case .http(let status, let message) = error as? ProviderClientError {
@@ -658,17 +716,24 @@ struct OpenAICompatibleClient: ProviderClient {
                         if let urlError = error as? URLError, urlError.code != .cancelled {
                             await onTransportFailure?(TransportMetricsRecorder.summary(urlError, metrics.value))
                         }
+                        let retryableIdleTimeout: Bool
+                        if case .streamIdleTimeout = error as? ProviderClientError {
+                            retryableIdleTimeout = attempt == 1
+                        } else {
+                            retryableIdleTimeout = false
+                        }
                         guard !Task.isCancelled, !(error is CancellationError),
                               attempt < maxTransientAttempts, !semanticOutput,
                               RateLimitFallback.current?.available != true,
-                              Self.isTransient(error, response: retryResponse) else {
+                              (retryableIdleTimeout || Self.isTransient(error, response: retryResponse)) else {
                             let cancelled = Task.isCancelled || error is CancellationError || (error as? URLError)?.code == .cancelled
                             await finishRecord(cancelled ? .cancelled : .failed)
                             continuation.finish(throwing: error)
                             return
                         }
                         let delay: Double
-                        if let http = retryResponse, http.value(forHTTPHeaderField: "Retry-After") != nil || http.statusCode == 429 {
+                        if let http = retryResponse,
+                           http.statusCode == 429 || (Self.acceptsRetryAfter(status: http.statusCode) && http.value(forHTTPHeaderField: "Retry-After") != nil) {
                             guard let value = Self.rateLimitDelay(http: http, attempt: attempt - 1) else {
                                 await finishRecord(.failed)
                                 continuation.finish(throwing: error)
@@ -733,10 +798,12 @@ struct OpenAICompatibleClient: ProviderClient {
         @TaskLocal static var current: RateLimitFallback?
     }
 
+    private static let quotaExhaustedMarkers = ["insufficient_quota", "enforced_spend_limit", "billing", "monthly", "余额", "额度耗尽"]
+
     private static func httpErrorMessage(from body: Data, status: Int) -> String {
         let message = errorMessage(from: body)
         let lower = String(decoding: body, as: UTF8.self).lowercased()
-        if status == 429, ["insufficient_quota", "enforced_spend_limit", "billing", "monthly", "余额", "额度耗尽"].contains(where: { lower.contains($0) }) {
+        if status == 429, quotaExhaustedMarkers.contains(where: { lower.contains($0) }) {
             return message + " [insufficient_quota]"
         }
         return message
@@ -797,6 +864,11 @@ struct OpenAICompatibleClient: ProviderClient {
         .appTransportSecurityRequiresSecureConnection, .fileDoesNotExist, .fileIsDirectory, .noPermissionsToReadFile,
     ]
 
+    /// HTTP status codes whose `Retry-After` header governs backoff (excludes gateway timeouts like 524/504/502).
+    static func acceptsRetryAfter(status: Int) -> Bool {
+        status == 429 || status == 503 || status == 400
+    }
+
     private static func isTransient(_ error: Error, response: HTTPURLResponse? = nil) -> Bool {
         // Like Codex and the Anthropic SDK, any failure to reach the server is retried (a TLS
         // handshake cut by a proxy, a DNS hiccup, a dropped connection); only errors a second
@@ -813,14 +885,14 @@ struct OpenAICompatibleClient: ProviderClient {
         }
         guard case .http(let status, let message) = error as? ProviderClientError else { return false }
         if status == 400 {
-            if let response, response.value(forHTTPHeaderField: "Retry-After") != nil {
+            if let response, acceptsRetryAfter(status: status), response.value(forHTTPHeaderField: "Retry-After") != nil {
                 return rateLimitDelay(http: response, attempt: 0) != nil
             }
             return ProviderHTTPRetrySignal.delayFromMessage(message) != nil
         }
         if status == 429 {
             let lower = message.lowercased()
-            return !["insufficient_quota", "enforced_spend_limit", "billing", "monthly", "余额", "额度耗尽"].contains { lower.contains($0) }
+            return !quotaExhaustedMarkers.contains { lower.contains($0) }
         }
         if ProviderModelNotFoundRecognizer.code(status: status, message: message) != nil {
             return false
@@ -864,6 +936,7 @@ struct OpenAICompatibleClient: ProviderClient {
     }
 
     private static func retryReason(_ error: Error) -> String {
+        if case .streamIdleTimeout = error as? ProviderClientError { return "stream_idle_timeout" }
         if let url = error as? URLError { return "urlError:\(url.code.rawValue)" }
         if case .http(let status, _) = error as? ProviderClientError { return "http:\(status)" }
         return String(describing: type(of: error))
@@ -881,13 +954,99 @@ struct OpenAICompatibleClient: ProviderClient {
                 formatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss z"
                 seconds = formatter.date(from: value).map { $0.timeIntervalSince(now) }
             }
-            guard let seconds, seconds.isFinite, seconds <= 120 else { return nil }
+            guard let seconds, seconds.isFinite, seconds <= ProviderHTTPRetrySignal.maximumRetryAfterSeconds else { return nil }
             return max(1, seconds)
         }
-        return min(120, 60 * pow(2, Double(attempt)))
+        return min(ProviderHTTPRetrySignal.maximumRetryAfterSeconds, 60 * pow(2, Double(attempt)))
     }
 
-    private func readLimitedBody(bytes: URLSession.AsyncBytes) async throws -> Data {
+    private final class StreamAttemptState: @unchecked Sendable {
+        var semanticOutput = false
+        var retryResponse: HTTPURLResponse?
+        var usageOptionRejected = false
+        var rejectedOptionalParam: (name: String, reason: String)?
+        var fallbackPending: Bool
+
+        init(fallbackPending: Bool) {
+            self.fallbackPending = fallbackPending
+        }
+    }
+
+    private final class StreamIdleWatchdog: @unchecked Sendable {
+        private let lock = NSLock()
+        private var lastActivity = ContinuousClock.now
+        private(set) var didTimeOut = false
+
+        var timedOut: Bool {
+            lock.withLock { didTimeOut }
+        }
+
+        func touch() {
+            lock.withLock {
+                lastActivity = ContinuousClock.now
+            }
+        }
+
+        func remaining(timeout: Duration) -> Duration? {
+            lock.withLock {
+                let elapsed = ContinuousClock.now - lastActivity
+                let rem = timeout - elapsed
+                return rem > .zero ? rem : nil
+            }
+        }
+
+        func markTimedOut() -> Bool {
+            lock.withLock {
+                if didTimeOut { return false }
+                didTimeOut = true
+                return true
+            }
+        }
+    }
+
+    private static func runWithStreamIdleTimeout<T: Sendable>(
+        seconds: TimeInterval,
+        _ operation: @escaping @Sendable (_ touch: @escaping @Sendable () -> Void) async throws -> T
+    ) async throws -> T {
+        guard seconds.isFinite, seconds > 0 else {
+            return try await operation({})
+        }
+        let timeoutDuration = Duration.seconds(seconds)
+        let timeoutSecondsInt = max(1, Int(seconds.rounded()))
+        let watchdog = StreamIdleWatchdog()
+        let worker = Task {
+            try await operation { watchdog.touch() }
+        }
+        let watcher = Task {
+            while !Task.isCancelled {
+                guard let remaining = watchdog.remaining(timeout: timeoutDuration) else {
+                    if watchdog.markTimedOut() {
+                        worker.cancel()
+                    }
+                    return
+                }
+                guard (try? await Task.sleep(for: remaining)) != nil else { return }
+            }
+        }
+        return try await withTaskCancellationHandler {
+            do {
+                let result = try await worker.value
+                watcher.cancel()
+                return result
+            } catch {
+                watcher.cancel()
+                if !Task.isCancelled, watchdog.timedOut {
+                    throw ProviderClientError.streamIdleTimeout(seconds: timeoutSecondsInt)
+                }
+                throw error
+            }
+        } onCancel: {
+            worker.cancel()
+            watcher.cancel()
+        }
+    }
+
+    private static func readLimitedBody(bytes: URLSession.AsyncBytes) async throws -> Data {
         var data = Data()
         data.reserveCapacity(4_096)
         for try await byte in bytes {
@@ -895,60 +1054,6 @@ struct OpenAICompatibleClient: ProviderClient {
             data.append(byte)
         }
         return data
-    }
-
-    private static func reasoningDelta(from root: [String: Any]) -> String? {
-        guard let choices = root["choices"] as? [[String: Any]],
-              let first = choices.first else { return nil }
-
-        if let delta = first["delta"] as? [String: Any] {
-            if let reasoning = delta["reasoning_content"] as? String { return reasoning }
-            if let reasoning = delta["reasoning"] as? String { return reasoning }
-            if let reasoning = delta["reasoning_text"] as? String { return reasoning }
-            if let parts = delta["reasoning_content"] as? [[String: Any]] {
-                return parts.compactMap { part in
-                    (part["text"] as? String) ?? ((part["text"] as? [String: Any])?["value"] as? String)
-                }.joined()
-            }
-        }
-        return nil
-    }
-
-    private static func textDelta(from root: [String: Any]) -> String? {
-        guard let choices = root["choices"] as? [[String: Any]],
-              let first = choices.first else { return nil }
-
-        if let delta = first["delta"] as? [String: Any] {
-            if let content = delta["content"] as? String { return content }
-            if let parts = delta["content"] as? [[String: Any]] {
-                return parts.compactMap { part in
-                    (part["text"] as? String) ?? ((part["text"] as? [String: Any])?["value"] as? String)
-                }.joined()
-            }
-        }
-        return first["text"] as? String
-    }
-
-    private static func isFinished(_ root: [String: Any]) -> Bool {
-        OpenAIStreamParser.isFinished(root)
-    }
-
-    private static func toolCallDeltas(from root: [String: Any]) -> [AgentStreamEvent] {
-        guard let choices = root["choices"] as? [[String: Any]],
-              let delta = choices.first?["delta"] as? [String: Any],
-              let calls = delta["tool_calls"] as? [[String: Any]] else {
-            return []
-        }
-        return calls.compactMap { call in
-            guard let index = call["index"] as? Int else { return nil }
-            let function = call["function"] as? [String: Any]
-            return .toolCallDelta(
-                index: index,
-                id: call["id"] as? String,
-                name: function?["name"] as? String,
-                arguments: function?["arguments"] as? String ?? ""
-            )
-        }
     }
 
     private static func providerErrorMessage(from root: [String: Any]) -> String? {

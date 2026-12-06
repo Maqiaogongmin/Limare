@@ -99,7 +99,7 @@ enum ContextWorkingSetManager {
     static let maximumSoftInputBudgetCeiling: Int = 180_000
     static let maximumTargetInputBudgetCeiling: Int = 120_000
     static let minimumIncrementalSoftBatchTokens: Int = 20_000
-    static let ordinaryTailTokenCeiling = 20_000
+    static let ordinaryTailTokenCeiling = 40_000
     static let ordinaryTailBudgetFraction = 0.40
     /// Minimum original tokens required to consider a tool result for offloading.
     static let minimumToolResultTokensForOffload: Int = 50
@@ -120,8 +120,11 @@ enum ContextWorkingSetManager {
     /// Identifies whether a tool changes external state and must be preserved from offloading.
     static func isMutationSensitiveTool(_ name: String) -> Bool {
         let lower = name.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+        if let descriptor = BuiltInToolCatalog.descriptor(for: lower) {
+            return descriptor.isMutationSensitive
+        }
         switch lower {
-        case "file_write", "file_edit", "shell_execute", "write_file", "edit_file", "bash", "execute_command":
+        case "write_file", "edit_file", "bash", "execute_command":
             return true
         case "save", "update", "delete", "move", "rename", "git_commit", "git_checkout":
             return true
@@ -429,31 +432,76 @@ enum ContextWorkingSetManager {
         }
 
         func applyLevel2Downgrade(at idx: Int) -> Bool {
-            guard !working[idx].attachments.isEmpty else { return false }
-            let count = working[idx].attachments.count
-            attachmentsCount += count
-            strippedAttachmentMessageIDs.append(working[idx].id)
+            var modified = false
 
-            var notes: [String] = []
-            for att in working[idx].attachments {
-                var lines: [String] = [
-                    "[Earlier attachment omitted from active context.",
-                    "File: \(att.filename)",
-                    "Type: \(att.mimeType.isEmpty ? att.kind.rawValue : att.mimeType)"
-                ]
-                if !att.relativePath.isEmpty {
-                    lines.append("Stored reference: \(att.relativePath)")
+            if !working[idx].attachments.isEmpty {
+                let count = working[idx].attachments.count
+                attachmentsCount += count
+
+                var notes: [String] = []
+                for att in working[idx].attachments {
+                    var lines: [String] = [
+                        "[Earlier attachment omitted from active context.",
+                        "File: \(att.filename)",
+                        "Type: \(att.mimeType.isEmpty ? att.kind.rawValue : att.mimeType)"
+                    ]
+                    if !att.relativePath.isEmpty {
+                        lines.append("Path: \(AttachmentReferenceFormatter.uri(for: att))")
+                    }
+                    lines.append("Original attachment remains available in conversation history.]")
+                    notes.append(lines.joined(separator: "\n"))
                 }
-                lines.append("Original attachment remains available in conversation history.]")
-                notes.append(lines.joined(separator: "\n"))
-            }
-            let combinedNote = "\n" + notes.joined(separator: "\n\n")
+                let combinedNote = "\n" + notes.joined(separator: "\n\n")
 
-            working[idx].attachments = []
-            if !working[idx].content.contains("[Earlier attachment omitted from active context.") {
-                working[idx].content += combinedNote
+                working[idx].attachments = []
+                if !working[idx].content.contains("[Earlier attachment omitted from active context.") {
+                    working[idx].content += combinedNote
+                }
+                modified = true
             }
-            return true
+
+            let laterProviderTurn = hasLaterProviderTurn(after: idx, in: messages)
+            for toolIdx in working[idx].toolCalls.indices {
+                let call = working[idx].toolCalls[toolIdx]
+                guard call.state.isTerminal,
+                      !isActive(call),
+                      laterProviderTurn || protectionHints.acknowledgedToolCallIDs.contains(call.id),
+                      let parts = call.resultParts else { continue }
+
+                var refTexts: [String] = []
+                var keptParts: [ToolResultPart] = []
+                var offloadedCount = 0
+                for part in parts {
+                    if case .artifact(let id, let role, let mimeType) = part, mimeType.hasPrefix("image/") {
+                        refTexts.append(ChatContentPart.artifactReferenceText(id: id, semanticRole: role, mimeType: mimeType))
+                        offloadedCount += 1
+                    } else {
+                        keptParts.append(part)
+                    }
+                }
+                guard offloadedCount > 0 else { continue }
+
+                let aliasedError = (call.errorMessage == call.output)
+                var updatedOutput = call.output
+                for refText in refTexts where !updatedOutput.contains(refText) {
+                    updatedOutput += updatedOutput.isEmpty ? refText : "\n\(refText)"
+                }
+                working[idx].toolCalls[toolIdx].output = updatedOutput
+                if aliasedError {
+                    working[idx].toolCalls[toolIdx].errorMessage = updatedOutput
+                }
+                working[idx].toolCalls[toolIdx].resultParts = keptParts.isEmpty ? nil : keptParts
+                attachmentsCount += offloadedCount
+                modified = true
+            }
+
+            if modified {
+                if !strippedAttachmentMessageIDs.contains(working[idx].id) {
+                    strippedAttachmentMessageIDs.append(working[idx].id)
+                }
+                return true
+            }
+            return false
         }
 
         struct ToolCandidate {
@@ -557,10 +605,10 @@ enum ContextWorkingSetManager {
             return (working, makeReport(currEstimate: currentEstimate))
         }
 
-        // On 1M+ models capped at 180K, avoid thrashing prompt cache every turn when irreducible
-        // context exceeds 180K; wait until at least 20K incremental tokens can be batched cleanly.
-        let enforceMinimumSoftBatch = !pinnedReduction.isEmpty
-            && currentTokens <= hardInputBudget
+        // On 1M+ models capped at 180K, avoid thrashing prompt cache for negligible savings
+        // (including on the first soft-threshold crossing) when irreducible context exceeds 180K;
+        // wait until at least 20K incremental tokens can be batched cleanly.
+        let enforceMinimumSoftBatch = currentTokens <= hardInputBudget
             && softInputBudget == Self.maximumSoftInputBudgetCeiling
         let pinnedOnlyWorking = working
         let pinnedOnlyEstimate = currentEstimate

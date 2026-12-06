@@ -9,12 +9,8 @@ import Foundation
 /// Anything else is a conflict, and conflicts block the whole file restore.
 enum UndoRestorePlanner {
     /// Tools whose effects stay inside Limare or are recorded by the journal itself.
-    static let nonProjectTools: Set<String> = [
-        "file_read", "file_list", "file_search", "read_image", "tool_result_read", "model_use",
-        "delegation_control", "delegation_result", "verification_handoff", "artifact_acquire",
-        "artifact_register", "resource_convert", "update_plan", "ask_user_question", "tool_search"
-    ]
-    static let recordedFileTools: Set<String> = ["file_write", "file_edit", "attachment_copy"]
+    static let nonProjectTools: Set<String> = BuiltInToolCatalog.nonProjectToolNames.union(["verification_handoff"])
+    static let recordedFileTools: Set<String> = BuiltInToolCatalog.recordedFileToolNames
 
     static func preview(
         conversationID: UUID,

@@ -194,8 +194,9 @@
       ],
       "tts_voices": [
         { "id": "JBFqnCBsd6RMkjVDRZzb", "label": "George (Default)" },
-        { "id": "21m00Tcm4TlvDq8ikWAM", "label": "Rachel" },
-        { "id": "EXAVITQu4vr4xnSDxMaL", "label": "Bella" }
+        { "id": "EXAVITQu4vr4xnSDxMaL", "label": "Sarah" },
+        { "id": "hpp4J3VqNfWAUOO0d1Us", "label": "Bella" },
+        { "id": "pNInz6obpgDQGcFmaJgB", "label": "Adam" }
       ]
     },
     "deepgram": {

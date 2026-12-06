@@ -23,8 +23,7 @@ public enum VoiceOutputRouting {
         }
 
         // 2. Reject Google generativelanguage OpenAI compatible endpoint
-        let lowerBase = provider.baseURL.lowercased()
-        if lowerBase.contains("generativelanguage.googleapis.com") {
+        if provider.isGoogleGeminiEndpoint {
             return .protocolUnsupported(reason: String(localized: "Google Gemini does not support OpenAI-compatible /audio/speech endpoints. Use Google Gemini with Native protocol."))
         }
 

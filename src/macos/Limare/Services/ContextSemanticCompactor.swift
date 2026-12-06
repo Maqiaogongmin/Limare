@@ -2,9 +2,9 @@ import Foundation
 
 struct SemanticCompactorConfiguration: Sendable, Equatable {
     var timeoutSeconds: TimeInterval = 120.0
-    var summaryOutputBudget: Int = 4000
+    var summaryOutputBudget: Int = 8192
     var maxStages: Int = 3
-    var localCharacterCeiling: Int = 12000
+    var localCharacterCeiling: Int = ContextLifecycle.maximumSummaryCharacters
 }
 
 struct SemanticCompactorWireRequest: Sendable {
@@ -33,7 +33,7 @@ struct SemanticCompactorWireRequest: Sendable {
         extraHeaders: [String: String] = [:],
         apiKey: String? = nil,
         apiFormat: ProviderAPIFormat = .chatCompletions,
-        localCharacterCeiling: Int = 12000
+        localCharacterCeiling: Int = ContextLifecycle.maximumSummaryCharacters
     ) {
         self.providerID = providerID
         self.modelID = modelID
@@ -53,10 +53,12 @@ struct SemanticCompactorWireRequest: Sendable {
 struct SemanticCompactorWireResponse: Sendable {
     let text: String
     let rawToolCallDeltasReceived: Bool
+    let finishReason: String?
 
-    init(text: String, rawToolCallDeltasReceived: Bool = false) {
+    init(text: String, rawToolCallDeltasReceived: Bool = false, finishReason: String? = nil) {
         self.text = text
         self.rawToolCallDeltasReceived = rawToolCallDeltasReceived
+        self.finishReason = finishReason
     }
 }
 
@@ -64,6 +66,7 @@ enum SemanticCompactionError: LocalizedError, Equatable {
     case timedOut
     case emptyOutput
     case toolCallEmitted
+    case outputTruncated(String?)
     case outputCeilingExceeded
     case epistemicValidationFailed(String)
     case transportFailure(String)
@@ -73,6 +76,8 @@ enum SemanticCompactionError: LocalizedError, Equatable {
         case .timedOut: return "Semantic compaction timed out."
         case .emptyOutput: return "Semantic compaction returned empty output."
         case .toolCallEmitted: return "Semantic compactor emitted invalid tool calls."
+        case .outputTruncated(let reason):
+            return "Semantic compaction output was truncated at the token limit\(reason.map { " (\($0))" } ?? "")."
         case .outputCeilingExceeded: return "Semantic compaction exceeded local output character ceiling."
         case .epistemicValidationFailed(let marker): return "Semantic summary omitted required tool epistemic marker: \(marker)."
         case .transportFailure(let message): return "Semantic compaction transport failure: \(message)."
@@ -195,6 +200,11 @@ final class ContextSemanticCompactor: ContextSemanticCompacting {
             throw SemanticCompactionError.toolCallEmitted
         }
 
+        // 2b. Reject output explicitly truncated at token limit before accepting summary
+        if ProviderToolCall.finishReasonMeansOutputLimit(rawResponse.finishReason) {
+            throw SemanticCompactionError.outputTruncated(rawResponse.finishReason)
+        }
+
         // 3. Strip optional <analysis> scratchpad and redact credentials post-output
         let strippedResponse = Self.stripAnalysisScratchpad(rawResponse.text)
         let redactedSummary = SecretMasker.redactCredentials(strippedResponse, secrets: allSecrets)
@@ -277,12 +287,12 @@ final class ContextSemanticCompactor: ContextSemanticCompacting {
 
 final class DefaultSemanticCompactionTransport: ContextSemanticCompactionTransport {
     private let client: any ProviderClient
-    private let provider: ProviderConfiguration?
+    private let provider: ProviderConfiguration
     private let conversationID: UUID?
     private let requestAdmission: (@MainActor @Sendable (UUID, String) async throws -> Void)?
     private let requestReturned: (@MainActor @Sendable () throws -> Void)?
 
-    init(client: any ProviderClient, provider: ProviderConfiguration? = nil,
+    init(client: any ProviderClient, provider: ProviderConfiguration,
          conversationID: UUID? = nil,
          requestAdmission: (@MainActor @Sendable (UUID, String) async throws -> Void)? = nil,
          requestReturned: (@MainActor @Sendable () throws -> Void)? = nil) {
@@ -302,31 +312,24 @@ final class DefaultSemanticCompactionTransport: ContextSemanticCompactionTranspo
             ChatRequestMessage(role: "user", content: request.userPrompt)
         ]
 
-        let resolvedModel = self.provider?.models.first(where: { $0.id == request.modelID })
+        let resolvedModel = self.provider.models.first(where: { $0.id == request.modelID })
             ?? ProviderModel(id: request.modelID, displayName: request.modelID, baseContextWindow: nil, baseMaxOutputTokens: request.maxOutputTokens)
-        var options = ChatInferenceOptions(
+        let options = ChatInferenceOptions(
             thinkingLevel: .off,
             maxOutputTokens: request.maxOutputTokens,
             model: resolvedModel,
             providerID: UUID(uuidString: request.providerID),
             apiFormat: request.apiFormat,
-            usageKind: .compaction
+            usageKind: .compaction,
+            conversationID: self.conversationID
         )
-        options.conversationID = self.conversationID
 
-        var activeProvider = self.provider ?? ProviderConfiguration(
-            id: UUID(uuidString: request.providerID) ?? UUID(),
-            name: "CompactorProvider",
-            baseURL: "https://api.openai.com",
-            appendV1Suffix: true,
-            authenticationMode: .bearer,
-            apiFormat: request.apiFormat,
-            extraHeaders: request.extraHeaders
-        )
+        var activeProvider = self.provider
         activeProvider.extraHeaders = request.extraHeaders
 
         var accumulatedText = ""
         var toolCallsReceived = false
+        var finishReason: String? = nil
 
         try await requestAdmission?(activeProvider.id, request.modelID)
         let stream = client.streamChat(
@@ -353,7 +356,9 @@ final class DefaultSemanticCompactionTransport: ContextSemanticCompactionTranspo
                 }
             case .toolCallDelta:
                 toolCallsReceived = true
-            case .reasoningDelta, .responsesReasoningEcho, .nativeProtocolMetadata, .completed:
+            case .completed(let reason):
+                if let reason { finishReason = reason }
+            case .reasoningDelta, .responsesReasoningEcho, .nativeProtocolMetadata:
                 break
             }
         }
@@ -365,7 +370,8 @@ final class DefaultSemanticCompactionTransport: ContextSemanticCompactionTranspo
 
         return SemanticCompactorWireResponse(
             text: accumulatedText,
-            rawToolCallDeltasReceived: toolCallsReceived
+            rawToolCallDeltasReceived: toolCallsReceived,
+            finishReason: finishReason
         )
     }
 }

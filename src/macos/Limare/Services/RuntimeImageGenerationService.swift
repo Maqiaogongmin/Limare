@@ -42,7 +42,7 @@ final class RuntimeImageGenerationService {
         guard !trimmedPrompt.isEmpty else {
             throw RuntimeModelUseError.emptyPrompt
         }
-        guard prompt.count <= 50_000 else {
+        guard prompt.count <= RuntimeModelUseService.maxPromptCharacters else {
             throw RuntimeModelUseError.promptTooLarge
         }
         if let size = size?.trimmingCharacters(in: .whitespacesAndNewlines), !size.isEmpty {

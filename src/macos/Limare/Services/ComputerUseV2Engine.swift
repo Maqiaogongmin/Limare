@@ -206,8 +206,10 @@ public final class ComputerUseV2Engine: @unchecked Sendable {
     public func finishRun(conversationID: UUID, runID: UUID) async -> Bool {
         await elementRegistry.invalidateSession(conversationID: conversationID.uuidString, runID: runID.uuidString)
         do {
-            try await driver.finishRunSession(runID: runID)
-            recordEvent(conversationID: conversationID, runID: runID, kind: "computerUse.driver.sessionEnded", summary: "Named run session cleanup completed")
+            let ended = try await driver.finishRunSession(runID: runID)
+            if ended {
+                recordEvent(conversationID: conversationID, runID: runID, kind: "computerUse.driver.sessionEnded", summary: "Named run session cleanup completed")
+            }
             return true
         } catch {
             recordEvent(conversationID: conversationID, runID: runID, kind: "computerUse.driver.sessionCleanupFailed", summary: error.localizedDescription)
@@ -309,8 +311,6 @@ public final class ComputerUseV2Engine: @unchecked Sendable {
 
         do {
             let session = try await driver.prepareRunSession(runID: runID)
-            recordEvent(conversationID: conversationID, runID: runID, kind: "computerUse.driver.sessionEnsured",
-                summary: "label=\(session.publicSessionLabel) transport=\(session.transportGeneration) sessionGeneration=\(session.generation) ensure=\(session.ensure.rawValue)")
             if session.ensure == .revived || session.ensure == .created {
                 await elementRegistry.invalidateSession(conversationID: convIDStr, runID: runIDStr)
             }
@@ -325,7 +325,18 @@ public final class ComputerUseV2Engine: @unchecked Sendable {
                 let apps = try await driver.listApplications()
                 let json = try JSONSerialization.data(withJSONObject: [
                     "status": "success",
-                    "apps": apps.map { ["bundle_id": $0.bundleID, "name": $0.name, "pid": $0.pid as Any, "running": $0.isRunning, "discovery_consistency": $0.discoveryConsistency as Any, "driver_reported_pid": $0.driverReportedPID as Any, "driver_reported_running": $0.driverReportedRunning as Any] }
+                    "apps": apps.map { app in
+                        var entry: [String: Any] = [
+                            "bundle_id": app.bundleID,
+                            "name": app.name,
+                            "running": app.isRunning
+                        ]
+                        if let pid = app.pid { entry["pid"] = pid }
+                        if let consistency = app.discoveryConsistency { entry["discovery_consistency"] = consistency }
+                        if let driverPID = app.driverReportedPID { entry["driver_reported_pid"] = driverPID }
+                        if let driverRunning = app.driverReportedRunning { entry["driver_reported_running"] = driverRunning }
+                        return entry
+                    }
                 ])
                 let text = String(data: json, encoding: .utf8) ?? "{}"
                 return ComputerUseV2ActionResult(status: .dispatched, actionKind: .listApps, targetAppBundleID: nil, detail: text)
@@ -378,6 +389,16 @@ public final class ComputerUseV2Engine: @unchecked Sendable {
                 return .init(status: .blocked, actionKind: .launchApp, targetAppBundleID: bundleID, detail: blocked)
             }
 
+            // Installed check before Layer-2 approval so nonexistent bundle IDs never block waiting on user consent.
+            guard let localizedAppName = await driver.installedApplicationName(bundleID: bundleID) else {
+                return .init(
+                    status: .failed,
+                    actionKind: .launchApp,
+                    targetAppBundleID: bundleID,
+                    detail: "targetNotInstalled: No installed macOS app found for bundle_id '\(bundleID)'. Use list_apps to inspect available apps."
+                )
+            }
+
             // Gate 2: Layer 2 App Authorization
             let appState = await appAuthorizer.getAuthorizationStatus(conversationID: conversationID, bundleID: bundleID)
             switch appState {
@@ -393,17 +414,17 @@ public final class ComputerUseV2Engine: @unchecked Sendable {
             case .unknown:
                 recordEvent(conversationID: conversationID, runID: runID,
                             kind: "computerUse.appApproval.requested",
-                            summary: "Requested Layer-2 App authorization for '\(bundleID)'")
+                            summary: "Requested Layer-2 App approval for '\(localizedAppName)' (\(bundleID))")
                 let resolution = await appAuthorizer.requestAppApproval(
                     conversationID: conversationID,
                     bundleID: bundleID,
-                    appLocalizedName: bundleID
+                    appLocalizedName: localizedAppName
                 )
                 guard await isAuthoritative() else {
                     return ComputerUseV2ActionResult(status: .cancelled, actionKind: .launchApp, targetAppBundleID: bundleID, detail: "Run lost mutation authority during Layer-2 approval.")
                 }
                 if resolution != .allowedForConversation {
-                    let detail = await appAuthorizer.unattendedRefusal(conversationID: conversationID, appName: bundleID)
+                    let detail = await appAuthorizer.unattendedRefusal(conversationID: conversationID, appName: localizedAppName)
                         ?? "Layer-2 authorization denied for '\(bundleID)'."
                     return ComputerUseV2ActionResult(status: .denied, actionKind: .launchApp, targetAppBundleID: bundleID, detail: detail)
                 }
@@ -499,13 +520,14 @@ public final class ComputerUseV2Engine: @unchecked Sendable {
         if appAuth == .blockedForConversation {
             return ComputerUseV2ActionResult(status: .denied, actionKind: input.action, targetAppBundleID: target.bundleID, detail: "App '\(target.bundleID)' is blocked.")
         } else if appAuth == .unknown {
-            recordEvent(conversationID: conversationID, runID: runID, kind: "computerUse.appApproval.requested", summary: "Requested Layer-2 App authorization for '\(target.bundleID)'")
-            let resolution = await appAuthorizer.requestAppApproval(conversationID: conversationID, bundleID: target.bundleID, appLocalizedName: target.bundleID)
+            let localizedAppName = await driver.installedApplicationName(bundleID: target.bundleID) ?? target.bundleID
+            recordEvent(conversationID: conversationID, runID: runID, kind: "computerUse.appApproval.requested", summary: "Requested Layer-2 App approval for '\(localizedAppName)' (\(target.bundleID))")
+            let resolution = await appAuthorizer.requestAppApproval(conversationID: conversationID, bundleID: target.bundleID, appLocalizedName: localizedAppName)
             guard await isAuthoritative() else {
                 return ComputerUseV2ActionResult(status: .cancelled, actionKind: input.action, targetAppBundleID: target.bundleID, detail: "Run lost mutation authority during Layer-2 approval.")
             }
             if resolution != .allowedForConversation {
-                let detail = await appAuthorizer.unattendedRefusal(conversationID: conversationID, appName: target.bundleID)
+                let detail = await appAuthorizer.unattendedRefusal(conversationID: conversationID, appName: localizedAppName)
                     ?? "Layer-2 authorization denied for '\(target.bundleID)'."
                 return ComputerUseV2ActionResult(status: .denied, actionKind: input.action, targetAppBundleID: target.bundleID, detail: detail)
             }

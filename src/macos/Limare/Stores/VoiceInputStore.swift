@@ -5,7 +5,7 @@ import Observation
 @Observable
 final class VoiceInputStore {
     var state: VoiceInputState = .idle
-    var elapsedSeconds: Int = 0
+    @ObservationIgnored var elapsedSeconds: Int = 0
     var errorMessage: String?
 
     private let recorder: any MicrophoneRecording
@@ -169,8 +169,7 @@ final class VoiceInputStore {
             }
 
             do {
-                let seed = Int.random(in: 0...100_000)
-                let result = try await self.resolver.transcribe(audioFileURL: audioURL, duration: duration, sessionSeed: seed)
+                let result = try await self.resolver.transcribe(audioFileURL: audioURL, duration: duration)
                 guard !Task.isCancelled else { return }
 
                 if let currentDraft = self.chatStore?.draft {

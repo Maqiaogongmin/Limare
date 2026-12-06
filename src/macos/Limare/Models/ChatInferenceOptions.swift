@@ -17,6 +17,22 @@ enum UsageKind: String, CaseIterable, Codable, Sendable {
         case .other: String(localized: "Other")
         }
     }
+
+    /// Transient transport retries per provider request when overridden for lightweight tasks.
+    var maxTransientAttemptsOverride: Int? {
+        switch self {
+        case .title: 1
+        default: nil
+        }
+    }
+
+    /// Per-request HTTP timeout override for short background tasks.
+    var requestTimeoutSeconds: TimeInterval? {
+        switch self {
+        case .title: 15
+        default: nil
+        }
+    }
 }
 
 /// Request-level inference options passed down from UI / Group routing into Chat Client.
@@ -29,6 +45,7 @@ struct ChatInferenceOptions: Sendable, Equatable {
     var apiFormat: ProviderAPIFormat?
     var preserveReasoningHistory: Bool
     var adapterDisabledNativeVision: Bool
+    var disableToolCalls: Bool = false
     var usageKind: UsageKind
     var promptCacheKey: String? = nil
     var conversationID: UUID? = nil
@@ -41,7 +58,8 @@ struct ChatInferenceOptions: Sendable, Equatable {
         providerID: UUID? = nil,
         apiFormat: ProviderAPIFormat? = nil,
         adapterDisabledNativeVision: Bool = false,
-        usageKind: UsageKind = .other
+        usageKind: UsageKind = .other,
+        conversationID: UUID? = nil
     ) {
         self.thinkingLevel = thinkingLevel
         self.maxOutputTokens = maxOutputTokens
@@ -52,6 +70,7 @@ struct ChatInferenceOptions: Sendable, Equatable {
         self.preserveReasoningHistory = false
         self.adapterDisabledNativeVision = adapterDisabledNativeVision
         self.usageKind = usageKind
+        self.conversationID = conversationID
     }
 
     init(
@@ -61,7 +80,8 @@ struct ChatInferenceOptions: Sendable, Equatable {
         model: ProviderModel? = nil,
         groupContextLimitTokens: Int? = nil,
         adapterDisabledNativeVision: Bool = false,
-        usageKind: UsageKind = .other
+        usageKind: UsageKind = .other,
+        conversationID: UUID? = nil
     ) {
         self.thinkingLevel = thinkingLevel
         self.maxOutputTokens = maxOutputTokens
@@ -71,9 +91,10 @@ struct ChatInferenceOptions: Sendable, Equatable {
         self.apiFormat = provider?.apiFormat
         self.preserveReasoningHistory = provider?.isDeepSeekOfficial == true
             && provider?.apiFormat == .chatCompletions
-            && ["deepseek-flash", "deepseek-v4-pro"].contains(model?.id.lowercased() ?? "")
+            && ThinkingRuleResolver.isDeepSeekV4OfficialModel(model?.id ?? "")
         self.adapterDisabledNativeVision = adapterDisabledNativeVision
         self.usageKind = usageKind
+        self.conversationID = conversationID
     }
 
     /// Single authoritative context limits view for this inference configuration.

@@ -18,17 +18,11 @@ struct NormalizedUsage: Sendable, Equatable {
         var result = Self(cacheRead: raw.cacheReadTokens, cacheWrite: raw.cacheWriteTokens,
                           reasoning: raw.reasoningTokens, toolUsePrompt: raw.toolUsePromptTokens,
                           providerTotal: raw.totalTokens)
+        result.input = raw.withContextInput(for: format).contextInputTokens
         switch format {
-        case .chatCompletions, .responses:
-            result.input = raw.inputTokens
-            result.output = raw.outputTokens
-        case .anthropicMessages:
-            if let input = raw.inputTokens {
-                result.input = input + (raw.cacheReadTokens ?? 0) + (raw.cacheWriteTokens ?? 0)
-            }
+        case .chatCompletions, .responses, .anthropicMessages:
             result.output = raw.outputTokens
         case .geminiNative:
-            if let input = raw.inputTokens { result.input = input + (raw.toolUsePromptTokens ?? 0) }
             if raw.outputTokens != nil || raw.reasoningTokens != nil || (finished && raw.inputTokens != nil) {
                 result.output = (raw.outputTokens ?? 0) + (raw.reasoningTokens ?? 0)
             }

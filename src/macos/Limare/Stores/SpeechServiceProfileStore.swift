@@ -6,12 +6,6 @@ private struct SpeechServiceProfilesFile: Codable, Sendable {
     var activeLiveProfileID: UUID?
     var activeASRProfileID: UUID?
     var activeTTSProfileID: UUID?
-    var migratedLegacyLiveProfiles: Bool?
-}
-
-private struct LegacyLiveVoiceProfilesFile: Codable, Sendable {
-    var profiles: [LiveVoiceProfile]
-    var activeProfileID: UUID?
 }
 
 @MainActor
@@ -21,7 +15,6 @@ final class SpeechServiceProfileStore {
     private(set) var activeLiveProfileID: UUID?
     private(set) var activeASRProfileID: UUID?
     private(set) var activeTTSProfileID: UUID?
-    private var migratedLegacyLiveProfiles: Bool = false
 
     @ObservationIgnored private let fileManager: FileManager
     @ObservationIgnored private let rootURL: URL
@@ -487,7 +480,7 @@ final class SpeechServiceProfileStore {
                 id: profile.id,
                 name: displayName.isEmpty ? liveSpec.protocolKind.displayName : displayName,
                 baseURL: endpoint,
-                appendV1Suffix: liveSpec.protocolKind != .qwenOmniRealtime,
+                appendV1Suffix: liveSpec.protocolKind.appendsV1Suffix,
                 apiFormat: liveSpec.protocolKind.requiredProviderFormat,
                 extraHeaders: profile.commonHeaders,
                 hasStoredSecret: resolvedKey != nil,
@@ -537,15 +530,58 @@ final class SpeechServiceProfileStore {
         return profile
     }
 
-    // MARK: - Persistence & Legacy Live Migration
+    // MARK: - Persistence
+
+    static func hydrateDiscoveryMetadata(for profile: SpeechServiceProfile) -> SpeechServiceProfile {
+        guard let presetID = profile.presetID,
+              let preset = SpeechServicePresetCatalog.preset(id: presetID) else {
+            return profile
+        }
+
+        func mergeCatalog(
+            _ existing: DeclarativeCatalogQuerySpec?,
+            with presetSpec: DeclarativeCatalogQuerySpec?
+        ) -> DeclarativeCatalogQuerySpec? {
+            guard let presetSpec else { return existing }
+            guard let existing else { return presetSpec }
+            return existing.backfillingMissingFields(from: presetSpec)
+        }
+
+        var updated = profile
+        if var live = updated.live, let presetLive = preset.live {
+            live.modelList = mergeCatalog(live.modelList, with: presetLive.modelList)
+            live.voiceList = mergeCatalog(live.voiceList, with: presetLive.voiceList)
+            if live.catalogURL == nil {
+                live.catalogURL = presetLive.catalogURL
+            }
+            updated.live = live
+        }
+        if var asr = updated.asr, let presetASR = preset.asr {
+            asr.modelList = mergeCatalog(asr.modelList, with: presetASR.modelList)
+            updated.asr = asr
+        }
+        if var tts = updated.tts, let presetTTS = preset.tts {
+            tts.modelList = mergeCatalog(tts.modelList, with: presetTTS.modelList)
+            tts.voiceList = mergeCatalog(tts.voiceList, with: presetTTS.voiceList)
+            if tts.catalogURL == nil {
+                tts.catalogURL = presetTTS.catalogURL
+            }
+            updated.tts = tts
+        }
+        return updated
+    }
 
     private func load() {
         if fileManager.fileExists(atPath: fileURL.path) {
             do {
                 let data = try Data(contentsOf: fileURL)
                 let decoded = try JSONDecoder().decode(SpeechServiceProfilesFile.self, from: data)
+                var didHydrate = false
                 profiles = decoded.profiles.map { profile in
-                    var item = profile
+                    var item = Self.hydrateDiscoveryMetadata(for: profile)
+                    if item != profile {
+                        didHydrate = true
+                    }
                     if item.credentialSource.isCustomAPIKey && item.authScheme != .none {
                         item.hasStoredAPIKey = hasStoredAPIKey(profileID: item.id)
                     } else {
@@ -571,126 +607,13 @@ final class SpeechServiceProfileStore {
                 } else {
                     activeTTSProfileID = nil
                 }
-                migratedLegacyLiveProfiles = decoded.migratedLegacyLiveProfiles ?? false
+                if didHydrate {
+                    try? persist()
+                    logs.info("SpeechService", "Hydrated preset discovery metadata for existing speech service profile(s).")
+                }
             } catch {
                 logs.error("SpeechService", "Failed to load speech service profiles: \(error.localizedDescription)")
             }
-        }
-        migrateLegacyLiveProfilesIfNeeded()
-    }
-
-    private func migrateLegacyLiveProfilesIfNeeded() {
-        guard !migratedLegacyLiveProfiles else { return }
-        let legacyFileURL = rootURL.appendingPathComponent("live-voice-profiles.json")
-        guard fileManager.fileExists(atPath: legacyFileURL.path) else { return }
-
-        do {
-            let data = try Data(contentsOf: legacyFileURL)
-            let decoded = try JSONDecoder().decode(LegacyLiveVoiceProfilesFile.self, from: data)
-            let legacySecrets = AppSecretFileVault(
-                storageRootURL: rootURL,
-                fileName: "live-voice-secrets.json",
-                fileManager: fileManager
-            )
-
-            for legacy in decoded.profiles {
-                guard !profiles.contains(where: { $0.id == legacy.id }) else { continue }
-
-                let matchedPreset = SpeechServicePresetCatalog.livePreset(for: legacy.protocolKind)
-                let trimmedLegacyEndpoint = legacy.endpointURL.trimmingCharacters(in: .whitespacesAndNewlines)
-
-                let isOfficialOrEmptyEndpoint: Bool = {
-                    guard !trimmedLegacyEndpoint.isEmpty else { return true }
-                    guard let presetBase = matchedPreset?.baseURL,
-                          let legacyURL = URL(string: trimmedLegacyEndpoint),
-                          let officialURL = URL(string: presetBase) else {
-                        return false
-                    }
-                    return DeclarativeSpeechHTTPClient.isSameOrigin(legacyURL, officialURL)
-                }()
-
-                var liveSpec = matchedPreset?.live ?? DeclarativeLiveSpec(
-                    protocolKind: legacy.protocolKind,
-                    defaultModel: legacy.modelID,
-                    defaultVoice: legacy.voice
-                )
-                liveSpec.protocolKind = legacy.protocolKind
-                liveSpec.baseURLOverride = nil
-
-                let mappedCred: SpeechCredentialSource
-                switch legacy.credentialSource {
-                case .existingProvider(let pid):
-                    mappedCred = .existingProvider(pid)
-                case .customAPIKey:
-                    mappedCred = .customAPIKey
-                }
-
-                var hasSecret = false
-                if case .customAPIKey = mappedCred,
-                   let secret = legacySecrets.value(for: legacy.id.uuidString)?
-                    .trimmingCharacters(in: .whitespacesAndNewlines),
-                   !secret.isEmpty {
-                    try? secretVault.setValue(secret, for: legacy.id.uuidString)
-                    hasSecret = true
-                }
-
-                let resolvedBaseURL: String
-                let migratedASR: DeclarativeASRSpec?
-                let migratedTTS: DeclarativeTTSSpec?
-                if isOfficialOrEmptyEndpoint {
-                    resolvedBaseURL = matchedPreset?.baseURL ?? legacy.protocolKind.defaultBaseURL
-                    migratedASR = matchedPreset?.asr
-                    migratedTTS = matchedPreset?.tts
-                } else {
-                    // Custom proxy URL: inherit endpoint as primary baseURL and DO NOT attach official vendor ASR/TTS specs
-                    // so proxy API keys are never sent to official third-party hosts.
-                    resolvedBaseURL = trimmedLegacyEndpoint
-                    migratedASR = nil
-                    migratedTTS = nil
-                }
-
-                let liveVoiceLabel = liveSpec.suggestedVoices.first(where: { $0.id == legacy.voice })?.label
-                let ttsVoice = migratedTTS?.defaultVoice ?? ""
-                let ttsVoiceLabel = migratedTTS?.suggestedVoices.first(where: { $0.id == ttsVoice })?.label
-
-                let migrated = SpeechServiceProfile(
-                    id: legacy.id,
-                    name: legacy.name,
-                    presetID: matchedPreset?.presetID,
-                    baseURL: resolvedBaseURL,
-                    authScheme: matchedPreset?.authScheme ?? .bearer,
-                    commonHeaders: matchedPreset?.commonHeaders ?? [:],
-                    credentialSource: mappedCred,
-                    live: liveSpec,
-                    asr: migratedASR,
-                    tts: migratedTTS,
-                    selectedLiveModel: legacy.modelID,
-                    selectedLiveVoice: legacy.voice,
-                    selectedLiveVoiceLabel: liveVoiceLabel,
-                    selectedASRModel: migratedASR?.defaultModel ?? "",
-                    selectedTTSModel: migratedTTS?.defaultModel ?? "",
-                    selectedVoice: ttsVoice,
-                    selectedVoiceLabel: ttsVoiceLabel,
-                    language: legacy.language,
-                    hasStoredAPIKey: hasSecret
-                )
-                profiles.append(migrated)
-            }
-
-            if activeLiveProfileID == nil {
-                let candidateID = decoded.activeProfileID ?? decoded.profiles.first?.id
-                if let candidateID,
-                   let match = profiles.first(where: { $0.id == candidateID }),
-                   match.supportsLive {
-                    activeLiveProfileID = candidateID
-                }
-            }
-
-            migratedLegacyLiveProfiles = true
-            try persist()
-            logs.info("SpeechService", "Migrated \(decoded.profiles.count) legacy Live Voice profile(s) into unified speech services.")
-        } catch {
-            logs.error("SpeechService", "Failed migrating legacy Live Voice profiles: \(error.localizedDescription)")
         }
     }
 
@@ -699,8 +622,7 @@ final class SpeechServiceProfileStore {
             profiles: profiles,
             activeLiveProfileID: activeLiveProfileID,
             activeASRProfileID: activeASRProfileID,
-            activeTTSProfileID: activeTTSProfileID,
-            migratedLegacyLiveProfiles: migratedLegacyLiveProfiles
+            activeTTSProfileID: activeTTSProfileID
         )
         let data = try JSONEncoder().encode(payload)
         try data.write(to: fileURL, options: [.atomic])

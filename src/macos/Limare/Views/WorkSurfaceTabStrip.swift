@@ -10,6 +10,8 @@ public struct WorkSurfaceTabStrip: View {
     public init() {}
 
     public var body: some View {
+        let subagentTasks = window.conversationID.map { appState.subagents.store.tasks(for: $0) } ?? []
+        let activeSubagentCount = SubagentTaskPresentation.activeCount(in: subagentTasks)
         HStack(spacing: AppSpacing.small) {
             // Scrollable / Horizontal Tab List. The active tab is scrolled into view whenever it
             // changes, so a new or focused tab never sits past the edge with its close button.
@@ -21,6 +23,7 @@ public struct WorkSurfaceTabStrip: View {
                                 title: window.workSurfaceTitle(for: tab),
                                 systemImage: window.workSurfaceSystemImage(for: tab),
                                 isActive: tab.id == window.workSurface.activeTabID,
+                                badgeCount: tab.kind == .subagents ? activeSubagentCount : 0,
                                 onSelect: {
                                     window.workSurface.focus(id: tab.id)
                                 },
@@ -32,7 +35,7 @@ public struct WorkSurfaceTabStrip: View {
                         }
 
                         // A new tab, right after the last.
-                        addSurfaceMenu
+                        addSurfaceMenu(hasSubagentTasks: !subagentTasks.isEmpty)
                     }
                 }
                 .onAppear { reveal(window.workSurface.activeTabID, with: proxy) }
@@ -72,13 +75,21 @@ public struct WorkSurfaceTabStrip: View {
         .frame(height: AppLayout.workspaceHeaderHeight)
     }
 
-    private var addSurfaceMenu: some View {
+    private func addSurfaceMenu(hasSubagentTasks: Bool) -> some View {
         Menu {
             ForEach(WorkSurfaceRegistry.builtInDefinitions) { def in
                 Button {
                     window.addSurface(def.kind)
                 } label: {
                     Label(def.title, systemImage: def.systemImage)
+                }
+            }
+            if hasSubagentTasks {
+                Divider()
+                Button {
+                    window.openSubagents()
+                } label: {
+                    Label(WorkSurfaceKind.subagents.defaultTitle, systemImage: WorkSurfaceKind.subagents.defaultSystemImage)
                 }
             }
         } label: {
@@ -102,6 +113,7 @@ struct WorkSurfaceTabItemView: View {
     let title: String
     let systemImage: String
     let isActive: Bool
+    var badgeCount: Int = 0
     let onSelect: () -> Void
     let onClose: () -> Void
 
@@ -120,6 +132,18 @@ struct WorkSurfaceTabItemView: View {
                 .truncationMode(.tail)
                 .frame(maxWidth: 160, alignment: .leading)
                 .help(title)
+
+            if badgeCount > 0 {
+                Text("\(badgeCount)")
+                    .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(Color.primary.opacity(0.78))
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1)
+                    .background(
+                        RoundedRectangle(cornerRadius: AppRadius.full, style: .continuous)
+                            .fill(Color.primary.opacity(0.08))
+                    )
+            }
 
             Button {
                 onClose()

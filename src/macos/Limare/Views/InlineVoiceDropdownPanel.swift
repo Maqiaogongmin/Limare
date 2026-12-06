@@ -17,6 +17,7 @@ struct InlineVoiceDropdownPanel: View {
     let currentVoiceID: String
     let ttsFallbackSpec: DeclarativeTTSSpec?
     let livePreviewHandler: (@MainActor (String) async throws -> Void)?
+    let logs: DebugLogStore?
     let onSelect: (String, String?) -> Void
 
     @State private var searchText = ""
@@ -56,6 +57,7 @@ struct InlineVoiceDropdownPanel: View {
         currentVoiceID: String,
         ttsFallbackSpec: DeclarativeTTSSpec?,
         livePreviewHandler: (@MainActor (String) async throws -> Void)?,
+        logs: DebugLogStore? = nil,
         onSelect: @escaping (String, String?) -> Void
     ) {
         self.capabilityKey = capabilityKey
@@ -71,6 +73,7 @@ struct InlineVoiceDropdownPanel: View {
         self.currentVoiceID = currentVoiceID
         self.ttsFallbackSpec = ttsFallbackSpec
         self.livePreviewHandler = livePreviewHandler
+        self.logs = logs
         self.onSelect = onSelect
         _selectedScope = State(initialValue: voiceList?.scopes.first?.id ?? "")
     }
@@ -493,6 +496,7 @@ struct InlineVoiceDropdownPanel: View {
             } catch {
                 guard !Task.isCancelled, generation == fetchGeneration else { return }
                 fetchError = error.localizedDescription
+                logs?.error("SpeechService", "Voice catalog fetch (\(capabilityKey)) failed: \(error.localizedDescription)")
             }
         }
     }
@@ -551,6 +555,7 @@ struct InlineVoiceDropdownPanel: View {
             } catch {
                 guard !Task.isCancelled, generation == fetchGeneration else { return }
                 fetchError = error.localizedDescription
+                logs?.error("SpeechService", "Voice catalog fetch (\(capabilityKey)) failed: \(error.localizedDescription)")
             }
         }
     }
@@ -613,6 +618,7 @@ struct InlineVoiceDropdownPanel: View {
             } catch {
                 guard !Task.isCancelled else { return }
                 previewError = error.localizedDescription
+                logs?.error("SpeechService", "Voice preview (\(capabilityKey), voice: \(voice.id)) failed: \(error.localizedDescription)")
             }
         }
     }
@@ -726,5 +732,88 @@ private struct InlineVoiceOptionRow: View {
             )
         )
         .onHover { isHoveringRow = $0 }
+    }
+}
+
+struct InlineSelectField<DropdownContent: View>: View {
+    let isOpen: Bool
+    let selectedText: String
+    let onToggle: () -> Void
+    @ViewBuilder let dropdown: () -> DropdownContent
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: AppRadius.row, style: .continuous)
+
+        Button(action: onToggle) {
+            HStack(spacing: AppSpacing.xSmall) {
+                Text(selectedText)
+                    .font(AppTypography.interface)
+                    .foregroundStyle(AppColors.textPrimary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(isOpen ? AppColors.textPrimary : AppColors.textSecondary)
+                    .rotationEffect(.degrees(isOpen ? 180 : 0))
+            }
+            .padding(.horizontal, AppSpacing.small)
+            .frame(height: 28)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(shape.fill(isOpen ? AppColors.workSurface : Color.primary.opacity(0.04)))
+            .overlay(shape.strokeBorder(isOpen ? Color.accentColor : Color.clear, lineWidth: 1))
+            .contentShape(shape)
+        }
+        .buttonStyle(.plain)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .overlay(alignment: .topLeading) {
+            if isOpen {
+                dropdown()
+                    .frame(maxWidth: .infinity)
+                    .offset(y: 32)
+            }
+        }
+    }
+}
+
+struct InlineDropdownPanel<Content: View>: View {
+    let maxHeight: CGFloat
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: AppRadius.card + 1, style: .continuous)
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 1) {
+                content()
+            }
+            .padding(4)
+        }
+        .frame(maxHeight: maxHeight)
+        .fixedSize(horizontal: false, vertical: true)
+        .background(
+            shape
+                .fill(AppColors.raisedSurface)
+                .shadow(color: .black.opacity(0.14), radius: 14, x: 0, y: 6)
+        )
+        .overlay(shape.strokeBorder(AppColors.cardStroke, lineWidth: 1))
+        .contentShape(shape)
+        .onTapGesture {}
+    }
+}
+
+struct InlineDropdownSectionHeader: View {
+    let title: LocalizedStringKey
+
+    init(_ title: LocalizedStringKey) {
+        self.title = title
+    }
+
+    var body: some View {
+        Text(title)
+            .font(AppTypography.interfaceCaption2.weight(.semibold))
+            .foregroundStyle(AppColors.textMuted)
+            .padding(.horizontal, AppSpacing.small)
+            .padding(.top, 6)
+            .padding(.bottom, 2)
     }
 }

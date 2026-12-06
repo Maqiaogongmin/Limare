@@ -26,7 +26,6 @@ final class ExtensionCardGroupTests: XCTestCase {
             readiness: isEnabled ? .ready : .disabled,
             primarySkill: nil,
             linkedMCPServers: [],
-            linkedHooks: [],
             addedAt: addedAt,
             usageCount: usageCount
         )

@@ -438,19 +438,23 @@ public actor CuaDriverBackend: ComputerUseDriver {
             transportGeneration: transportGen, generation: (old?.generation ?? 0) + (changed ? 1 : 0),
             ensure: revived ? .revived : (old == nil ? .created : .active))
         if changed { snapshotOwners = snapshotOwners.filter { $0.value.0 != runID } }
-        sessionDiagnostics[runID, default: []].append("named label=\(label) transportGeneration=\(transportGen) sessionGeneration=\(session.generation) ensure=\(session.ensure.rawValue)")
+        if session.ensure != .active {
+            sessionDiagnostics[runID, default: []].append("named label=\(label) transportGeneration=\(transportGen) sessionGeneration=\(session.generation) ensure=\(session.ensure.rawValue)")
+        }
         runSessions[runID] = session
         return session
     }
 
-    public func finishRunSession(runID: UUID) async throws {
+    @discardableResult
+    public func finishRunSession(runID: UUID) async throws -> Bool {
         // Tombstone before suspension: a pending ensure/dispatch cannot resurrect this run.
         endedRunIDs.insert(runID)
         runConversations.removeValue(forKey: runID)
         runCreatedAt.removeValue(forKey: runID)
         snapshotOwners = snapshotOwners.filter { $0.value.0 != runID }
-        guard let session = runSessions.removeValue(forKey: runID) else { return }
+        guard let session = runSessions.removeValue(forKey: runID) else { return false }
         _ = try await rawTool(name: "end_session", arguments: ["session": session.publicSessionLabel])
+        return true
     }
 
     public func finishConversationSessions(conversationID: UUID, createdBefore: Date) async {
@@ -481,7 +485,9 @@ public actor CuaDriverBackend: ComputerUseDriver {
         }
         if let context = ComputerUseDriverExecutionContext.current {
             let outcome = sc["revived"] as? Bool == true ? "revived" : (implicitLeaseCreated ? "active" : "created")
-            sessionDiagnostics[context.runID, default: []].append("implicit label=transport-implicit transportGeneration=\(generationCounter) ensure=\(outcome)")
+            if outcome != "active" {
+                sessionDiagnostics[context.runID, default: []].append("implicit label=transport-implicit transportGeneration=\(generationCounter) ensure=\(outcome)")
+            }
         }
         implicitLeaseCreated = true
     }
@@ -577,25 +583,35 @@ public actor CuaDriverBackend: ComputerUseDriver {
             return identities
         }
         #endif
-        return try appsList.compactMap { dict in
+        return appsList.compactMap { dict -> ApplicationInfo? in
             guard let bundleID = dict["bundle_id"] as? String else { return nil }
             let name = dict["name"] as? String ?? bundleID
             let pid = dict["pid"] as? Int
             let isRunning = dict["running"] as? Bool ?? (pid != nil && pid! > 0)
-            guard isRunning ? (pid ?? 0) > 0 : (pid ?? 0) == 0 else {
-                throw ComputerUseDriverError.driverToolFailed(tool: "list_apps", reason: "inconsistentApplicationState: upstream running/pid invariant violation for \(bundleID)")
-            }
+            let validPair = isRunning ? (pid ?? 0) > 0 : (pid ?? 0) == 0
             #if canImport(AppKit)
             let live = liveByBundle[bundleID.lowercased()] ?? []
-            guard live.count <= 1 else {
-                throw ComputerUseDriverError.driverToolFailed(tool: "list_apps", reason: "inconsistentApplicationState: multiple verified live processes for \(bundleID)")
+            if live.count > 1 {
+                if let pid, live.contains(pid) {
+                    return ApplicationInfo(bundleID: bundleID, pid: pid, name: name, isRunning: true,
+                        discoveryConsistency: "multiple_live_processes_matched_driver_pid", driverReportedPID: pid, driverReportedRunning: isRunning)
+                }
+                return nil
             }
-            if let actualPID = live.first, !isRunning || pid != actualPID {
+            if let actualPID = live.first, !validPair || !isRunning || pid != actualPID {
                 return ApplicationInfo(bundleID: bundleID, pid: actualPID, name: name, isRunning: true,
                     discoveryConsistency: "upstream_stale_verified_native_identity", driverReportedPID: pid, driverReportedRunning: isRunning)
             }
+            if !validPair {
+                return nil
+            }
             if isRunning && live.isEmpty {
-                throw ComputerUseDriverError.driverToolFailed(tool: "list_apps", reason: "inconsistentApplicationState: upstream claims running without corroborated desktop process for \(bundleID)")
+                return ApplicationInfo(bundleID: bundleID, pid: 0, name: name, isRunning: false,
+                    discoveryConsistency: "upstream_uncorroborated_non_desktop", driverReportedPID: pid, driverReportedRunning: isRunning)
+            }
+            #else
+            if !validPair {
+                return nil
             }
             #endif
             return ApplicationInfo(bundleID: bundleID, pid: pid, name: name, isRunning: isRunning)
@@ -621,6 +637,20 @@ public actor CuaDriverBackend: ComputerUseDriver {
             let bounds = WindowBounds(x: x, y: y, width: w, height: h)
             return WindowInfo(windowID: winID, pid: pid, title: title, bounds: bounds, isOnScreen: dict["is_on_screen"] as? Bool, layer: dict["layer"] as? Int)
         }
+    }
+
+    public func installedApplicationName(bundleID: String) async -> String? {
+        #if canImport(AppKit)
+        return await MainActor.run {
+            guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) else { return nil }
+            let bundle = Bundle(url: url)
+            return bundle?.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String
+                ?? bundle?.object(forInfoDictionaryKey: "CFBundleName") as? String
+                ?? url.deletingPathExtension().lastPathComponent
+        }
+        #else
+        return nil
+        #endif
     }
 
     /// Launches an application by bundle identifier in background mode.
@@ -960,16 +990,6 @@ public actor CuaDriverBackend: ComputerUseDriver {
             "delivery_mode": mode
         ]
         return try await executeAction(name: "drag", element: from, target: from.target, args: args)
-    }
-
-    /// Stage 8: Governed foreground activation of a target window.
-    public func activateWindow(target: WindowTarget) async throws -> Bool {
-        #if canImport(AppKit)
-        if let app = NSRunningApplication(processIdentifier: pid_t(target.pid)) {
-            return app.activate(options: [])
-        }
-        #endif
-        return true
     }
 
     private func executeAction(

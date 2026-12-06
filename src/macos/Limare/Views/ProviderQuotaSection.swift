@@ -10,18 +10,7 @@ struct ProviderQuotaSection: View {
 
     private var state: ProviderQuotaState { appState.providerQuota.state(for: provider.id) }
     private var isRouter: Bool { ProviderQuotaService.kind(provider) == .openRouter }
-    private var consoleURL: URL? {
-        let host = URLComponents(string: provider.baseURL)?.host?.lowercased()
-        switch host {
-        case "api.deepseek.com": return URL(string: "https://platform.deepseek.com/usage")
-        case "api.moonshot.cn": return URL(string: "https://platform.moonshot.cn/console/account")
-        case "api.moonshot.ai": return URL(string: "https://platform.moonshot.ai/console/account")
-        case "openrouter.ai": return URL(string: "https://openrouter.ai/settings/credits")
-        default:
-            if ProviderQuotaService.kind(provider) == .relay { return ProviderQuotaService.relayRoot(provider) }
-            return provider.authenticationSelection.credentialKind == .oauthAccessToken ? URL(string: "https://chatgpt.com/codex/cloud/settings/analytics#usage") : nil
-        }
-    }
+    private var consoleURL: URL? { ProviderQuotaService.consoleURL(for: provider) }
 
     var body: some View {
         SettingsSection(title: "Balance and limits", trailing: {
@@ -83,7 +72,7 @@ struct ProviderQuotaSection: View {
                         }.font(.callout)
                         if let fraction = amount.usedFraction {
                             ProgressView(value: fraction)
-                                .tint(fraction >= 0.9 ? AppColors.statusError : fraction >= 0.75 ? .orange : .accentColor)
+                                .tint(fraction >= 0.9 ? AppColors.statusError : fraction >= 0.75 ? AppColors.statusWarning : .accentColor)
                                 .controlSize(.small)
                         }
                         if let subtitle = amount.subtitle {

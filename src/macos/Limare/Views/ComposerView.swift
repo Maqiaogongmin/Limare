@@ -69,8 +69,20 @@ struct ComposerView: View {
     }
 
     private func mentionMatches(for query: ComposerMentionQuery) -> [ComposerMentionCandidate] {
-        guard let workspaceURL = mentionWorkspaceURL else { return [] }
-        return ComposerMentionProvider.candidates(
+        var matches: [ComposerMentionCandidate] = []
+        if query.directoryPart.isEmpty, !query.query.isEmpty {
+            let current = window.conversationID
+            matches = appState.conversations.conversations.lazy.filter {
+                !$0.isArchived && !$0.isNativeDelegationChild && $0.id != current &&
+                    ($0.id.uuidString.lowercased().hasPrefix(query.query.lowercased()) ||
+                     $0.displayTitle.localizedCaseInsensitiveContains(query.query))
+            }.prefix(5).map {
+                ComposerMentionCandidate(id: $0.id.uuidString, name: $0.displayTitle,
+                                         relativePath: "", isDirectory: false)
+            }
+        }
+        guard let workspaceURL = mentionWorkspaceURL else { return matches }
+        return matches + ComposerMentionProvider.candidates(
             workspaceURL: workspaceURL,
             directoryPart: query.directoryPart,
             namePrefix: query.namePrefix

@@ -247,6 +247,14 @@ final class ContextLifecycle {
         pinnedReductions.removeValue(forKey: conversationID)
     }
 
+    func compactionSummary(for conversationID: UUID) -> String? {
+        guard let summary = store.load(conversationID: conversationID)?.summary.trimmingCharacters(in: .whitespacesAndNewlines),
+              !summary.isEmpty else {
+            return nil
+        }
+        return summary
+    }
+
     nonisolated static func computePrefixDigest(_ prefix: [ChatMessage]) -> String {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
@@ -467,7 +475,7 @@ final class ContextLifecycle {
         // Check if estimated tokens is within soft budget
         if !forceCompaction && budget.estimatedTokens <= softBudget {
             pinnedReductions.removeValue(forKey: conversationID)
-            logs.info("ContextLifecycle", "model=\(modelID) window=\(contextWindow) estimated=\(budget.estimatedTokens) budget=\(effectiveBudget) soft=\(softBudget) factor=\(calibrationFactor) reduce=false compact=false")
+            logs.info("ContextLifecycle", "conv=\(conversationID.uuidString.prefix(8)) model=\(modelID) window=\(contextWindow) estimated=\(budget.estimatedTokens) budget=\(effectiveBudget) soft=\(softBudget) factor=\(calibrationFactor) reduce=false compact=false")
             return ContextLifecycleResult(
                 messages: current,
                 state: state,
@@ -505,10 +513,14 @@ final class ContextLifecycle {
 
         // If WorkingSet reduction brought context within hard budget (and towards soft/target budget), proceed without compaction
         if !forceCompaction && !afterReductionBudget.needsCompaction {
+            let previousPinned = pinnedReductions[conversationID]
+            let nextPinned = didReduce ? reductionReport.pinnedReduction : nil
             if commitAuthority() {
-                pinnedReductions[conversationID] = didReduce ? reductionReport.pinnedReduction : nil
+                pinnedReductions[conversationID] = nextPinned
             }
-            logs.info("ContextLifecycle", "model=\(modelID) window=\(contextWindow) estimatedBefore=\(budget.estimatedTokens) afterReduction=\(afterReductionBudget.estimatedTokens) budget=\(effectiveBudget) factor=\(calibrationFactor) reduced=\(didReduce) compact=false")
+            if nextPinned != previousPinned {
+                logs.info("ContextLifecycle", "conv=\(conversationID.uuidString.prefix(8)) model=\(modelID) window=\(contextWindow) estimatedBefore=\(budget.estimatedTokens) afterReduction=\(afterReductionBudget.estimatedTokens) budget=\(effectiveBudget) factor=\(calibrationFactor) reduced=\(didReduce) compact=false")
+            }
             return ContextLifecycleResult(
                 messages: reducedWorking,
                 state: state,
@@ -833,7 +845,7 @@ final class ContextLifecycle {
             }
         }
 
-        logs.info("ContextLifecycle", "model=\(modelID) window=\(contextWindow) estimated=\(budget.estimatedTokens) budget=\(effectiveBudget) factor=\(calibrationFactor) compact=\(candidateState != nil) boundary=\(currentCompactedCount) tail=\(messages.count - currentCompactedCount) after=\(finalBudget.estimatedTokens)")
+        logs.info("ContextLifecycle", "conv=\(conversationID.uuidString.prefix(8)) model=\(modelID) window=\(contextWindow) estimated=\(budget.estimatedTokens) budget=\(effectiveBudget) factor=\(calibrationFactor) compact=\(candidateState != nil) boundary=\(currentCompactedCount) tail=\(messages.count - currentCompactedCount) after=\(finalBudget.estimatedTokens)")
 
         guard !finalBudget.needsCompaction else {
             if stoppedByActiveBlocker {

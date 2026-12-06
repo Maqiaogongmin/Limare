@@ -87,9 +87,6 @@ struct ExtensionsSettingsView: View {
                 .disabled(migrationInProgress)
             }
             if let migrationError { InlineStatus(kind: .error, message: "\(migrationError)") }
-            if let admissionMessage = appState.mcp.runtimeAdmissionMessage {
-                InlineStatus(kind: .warning, message: "\(admissionMessage)")
-            }
 
             // Toolbar
             HStack(spacing: AppSpacing.small) {
@@ -290,6 +287,9 @@ struct ExtensionsSettingsView: View {
         .accessibilityIdentifier("settings.extensions")
         .onAppear {
             syncExtensionReadiness()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            appState.skills.rescan(workspaceURL: activeEffectiveWorkspaceURL ?? appState.workspace.url)
         }
         .onChange(of: activeEffectiveWorkspaceURL) { _, _ in
             syncExtensionReadiness()
@@ -740,10 +740,7 @@ struct ExtensionsSettingsView: View {
 
     private func syncExtensionReadiness() {
         appState.computerUseActivation.refreshReadiness()
-        let targetWorkspace = activeEffectiveWorkspaceURL ?? appState.workspace.url
-        if appState.skills.workspaceURL != targetWorkspace {
-            appState.skills.rescan(workspaceURL: targetWorkspace)
-        }
+        appState.skills.rescan(workspaceURL: activeEffectiveWorkspaceURL ?? appState.workspace.url)
     }
 
     private func refreshAll() {

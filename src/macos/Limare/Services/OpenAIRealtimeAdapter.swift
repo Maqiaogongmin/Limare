@@ -52,7 +52,7 @@ public enum OpenAIRealtimeAdapter {
         guard provider.authenticationMode != .oauth else {
             throw LiveVoiceError.oauthNotSupported(protocolKind.displayName)
         }
-        if provider.baseURL.lowercased().contains("generativelanguage.googleapis.com") {
+        if provider.isGoogleGeminiEndpoint {
             throw LiveVoiceError.unsupportedProtocol("Google Gemini endpoints do not support \(protocolKind.displayName) sessions.")
         }
 

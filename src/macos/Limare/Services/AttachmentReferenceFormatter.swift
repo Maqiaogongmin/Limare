@@ -34,7 +34,7 @@ public enum AttachmentReferenceFormatter {
             case .text:
                 return .directFileRead
             default:
-                return .availableTool
+                return AttachmentClassifier.isTextClipping(attachment: attachment) ? .directFileRead : .availableTool
             }
         }()
         let inspectionText: String

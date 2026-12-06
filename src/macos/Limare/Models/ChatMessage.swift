@@ -101,6 +101,8 @@ struct ChatMessage: Identifiable, Codable, Sendable, Equatable {
     }
 
     static let systemNoticePrefix = "[Subagent results]"
+    static let backgroundShellNoticePrefix = "[Background shell]"
+    static let legacySystemNoticePrefixes = [systemNoticePrefix, backgroundShellNoticePrefix]
 
     static func systemNotice(_ content: String) -> ChatMessage {
         var message = ChatMessage(role: .user, content: content)
@@ -155,7 +157,7 @@ struct ChatMessage: Identifiable, Codable, Sendable, Equatable {
         self.rejectedAssistantTurn = try container.decodeIfPresent(String.self, forKey: .rejectedAssistantTurn)
         // Notices saved before the flag existed are recognised by their header.
         self.isSystemNotice = try container.decodeIfPresent(Bool.self, forKey: .isSystemNotice)
-            ?? (role == .user && content.hasPrefix(Self.systemNoticePrefix))
+            ?? (role == .user && Self.legacySystemNoticePrefixes.contains(where: { content.hasPrefix($0) }))
         self.sentWhileWorking = try container.decodeIfPresent(Bool.self, forKey: .sentWhileWorking) ?? false
         if container.contains(.runtimeNotice) {
             self.runtimeNotice = try container.decodeIfPresent(RuntimeNotice.self, forKey: .runtimeNotice)
@@ -543,13 +545,15 @@ enum HarnessToolDefinitions {
 
     static let fileSearchDefinition: ChatToolDefinition = definition(
         name: "file_search",
-        description: "Search for files by name or search UTF-8 text contents. Relative paths resolve from the working directory / Project folder. Absolute paths may also be specified.",
+        description: "Search UTF-8 file contents or file names in the working directory / Project folder. Prefer mode 'files_with_matches' first to locate files quickly, or 'content' with context_lines to inspect surrounding code instead of running shell grep/rg.",
         properties: [
             "query": .init(type: "string", description: "Search query string or regex pattern."),
             "path": .init(type: "string", description: "Relative or absolute directory or file path to search in. Defaults to root ('.')."),
-            "mode": .init(type: "string", description: "Search mode: 'content' (search file contents) or 'name' (match file names). Defaults to 'content'."),
-            "regex": .init(type: "boolean", description: "Whether to treat query as a regular expression. Defaults to false."),
+            "mode": .init(type: "string", description: "Search mode: 'content' (matching lines, default), 'files_with_matches' (unique matching file paths), 'count' (match count per file), or 'name' (match file names)."),
+            "regex": .init(type: "boolean", description: "Whether to treat query as a regular expression. Defaults to true; pass false for literal matching."),
             "max_results": .init(type: "number", description: "Maximum search matches to return (1-100, defaults to 100)."),
+            "glob": .init(type: "string", description: "Optional glob pattern to filter files (e.g. '*.swift', 'Sources/**/*.swift')."),
+            "context_lines": .init(type: "number", description: "Optional number of context lines before and after each match in 'content' mode (0-5, defaults to 0)."),
         ],
         required: ["query"]
     )
@@ -689,12 +693,24 @@ enum HarnessToolDefinitions {
             "timeout_seconds": .init(type: "number", description: "For wait: seconds to wait at most (default 30, 10 to 3600).")
         ], required: ["action"])
 
+    static let shellTaskDefinition: ChatToolDefinition = definition(
+        name: "shell_task",
+        description: "List, inspect output of, wait on, or stop background shell commands started with shell_execute(run_in_background: true) in this conversation. wait: blocks until the task exits or timeout_seconds elapses and returns its exit_code and output tail without duplicate notifications. Background tasks you do not wait for automatically wake this conversation on exit — never poll with sleep or repeated tail.",
+        properties: [
+            "action": .init(type: "string", description: "list, tail, wait, or stop."),
+            "task_id": .init(type: "string", description: "The task_id returned by shell_execute. Required for tail, wait, and stop."),
+            "tail_lines": .init(type: "number", description: "For tail and wait: number of trailing lines to return (1-500, defaults to 80)."),
+            "timeout_seconds": .init(type: "number", description: "For wait: seconds to wait at most (default 30, 10 to 3600)."),
+        ],
+        required: ["action"]
+    )
+
     static let workspaceTools: [ChatToolDefinition] = [
         definition(
             name: "shell_execute",
-            description: "Run a shell command on this Mac. Relative paths resolve from the working directory / Project folder. It starts in that folder: do not `cd` into it — use relative or absolute paths, or `cwd` for another folder. Read, list and search files with file_read, file_list and file_search, not cat, head, tail, sed, ls, find or grep. Outside Full access it runs in a sandbox: it reads files, uses the network and can serve on local ports, but writes only to the working directory and temp, and cannot open apps or URLs (`open`) or use AppleScript. A command that needs more (fails with \"Operation not permitted\", or opens something for the user) sets sandbox_permissions to \"require_escalated\" with a justification, which asks for approval and then runs it outside the sandbox. A long-running server must run in the background with its output redirected to a file (`cmd > /tmp/log 2>&1 &`).",
+            description: "Run a shell command on this Mac. Relative paths resolve from the working directory / Project folder. It starts in that folder: do not `cd` into it — use relative or absolute paths, or `cwd` for another folder. Read, list and search files with file_read, file_list and file_search, not cat, head, tail, sed, ls, find or grep. Outside Full access it runs in a sandbox: it reads files, uses the network and can serve on local ports, but writes only to the working directory and temp, and cannot open apps or URLs (`open`) or use AppleScript. A command that needs more (fails with \"Operation not permitted\", or opens something for the user) sets sandbox_permissions to \"require_escalated\" with a justification, which asks for approval and then runs it outside the sandbox. For long-running builds, tests, or servers: raise timeout_seconds (up to 3600) to wait synchronously, or set run_in_background: true (see parameter rules) — never poll with sleep or repeated tail.",
             properties: [
-                "command": .init(type: "string", description: "The exact zsh command to run."),
+                "command": .init(type: "string", description: "The exact zsh command to run. Do not use for workspace file search/reading (use file_search/file_read) or sleep-polling background tasks. Run builds and tests directly. Do not pipe their output to filters or append commands such as echo, grep, or tail that replace the build's exit status. Limare captures and bounds output automatically, and background tasks retain managed logs and support shell_task(wait/tail) for exit status and output."),
                 "description": .init(type: "string", description: "Optional. What this command does in 5–10 words, in the language the user writes in (e.g. \"查看工作区状态\", \"Run the unit tests\"). The transcript shows it in place of the command; approvals always show the command itself."),
                 "cwd": .init(type: "string", description: "Optional absolute or relative working directory."),
                 "environment": .init(
@@ -702,7 +718,8 @@ enum HarnessToolDefinitions {
                     description: "Optional environment variables to overlay for this process.",
                     additionalProperties: .init(type: "string")
                 ),
-                "timeout_seconds": .init(type: "number", description: "Optional timeout in seconds; defaults to 120."),
+                "timeout_seconds": .init(type: "number", description: "Optional timeout in seconds; defaults to 120, max 3600. If you have no parallel work, raise timeout_seconds to wait synchronously, or set run_in_background: true and wait with shell_task(action: \"wait\") (or end your reply for the automatic completion notice)."),
+                "run_in_background": .init(type: "boolean", description: "Optional. Set true for long builds, tests, or dev servers. Finishes synchronously if it exits within 3 seconds; otherwise returns a task_id, captures managed logs automatically, and wakes this conversation on exit. Continue other work if you have any, wait with shell_task(action: \"wait\"), or end your reply — never poll with sleep or repeated tail."),
                 "sandbox_permissions": .init(
                     type: "string",
                     description: "\"use_default\" (default) or \"require_escalated\" to run outside the sandbox once approved. Not needed in Full access."
@@ -711,6 +728,7 @@ enum HarnessToolDefinitions {
             ],
             required: ["command"]
         ),
+        shellTaskDefinition,
         fileReadDefinition,
         fileListDefinition,
         fileSearchDefinition,
@@ -756,7 +774,8 @@ enum HarnessToolDefinitions {
         resourceConvertDefinition,
         artifactAcquireDefinition,
         artifactRegisterDefinition,
-        toolResultReadDefinition
+        toolResultReadDefinition,
+        conversationReadDefinition
     ]
 
     static let toolResultReadDefinition: ChatToolDefinition = definition(
@@ -768,9 +787,21 @@ enum HarnessToolDefinitions {
         required: ["call_id"]
     )
 
+    static let conversationReadDefinition: ChatToolDefinition = definition(
+        name: "conversation_read",
+        description: "Read messages and latest compaction summary from another Limare conversation by its UUID (for example one referenced via @<uuid>).",
+        properties: [
+            "conversation_id": .init(type: "string", description: "UUID of the conversation to read."),
+            "offset": .init(type: "integer", description: "0-based message index to start reading from. Omit to read the latest messages."),
+            "limit": .init(type: "integer", description: "Maximum number of messages to return (default 20, max 50)."),
+            "include_tool_calls": .init(type: "boolean", description: "If true, include compact tool call names and truncated outputs (default false).")
+        ],
+        required: ["conversation_id"]
+    )
+
     static let artifactAcquireDefinition: ChatToolDefinition = definition(
         name: "artifact_acquire",
-        description: "Explicitly acquire an external host file into conversation-scoped artifact storage. Evaluates permission and snapshots the file for durable downstream processing.",
+        description: "Explicitly acquire an external host file into conversation-scoped artifact storage with permission. Non-image files are delivered to the user as file cards on your reply, just like artifact_register — do not copy or register them again.",
         properties: [
             "path": .init(type: "string", description: "Absolute or home-relative path of the host file to acquire.")
         ],
@@ -779,7 +810,7 @@ enum HarnessToolDefinitions {
 
     static let artifactRegisterDefinition: ChatToolDefinition = definition(
         name: "artifact_register",
-        description: "Register a workspace-generated or workspace-contained file into conversation-scoped artifact storage with SHA-256 integrity and provenance. A registered file is delivered to the user: it appears as a file card on your reply that opens a preview, so use this to send the user a file you made.",
+        description: "Register a file located inside the workspace into conversation-scoped artifact storage with SHA-256 integrity and provenance. A registered file is delivered to the user: it appears as a file card on your reply that opens a preview, so use this to send the user a file you made. For files outside the workspace, use artifact_acquire directly.",
         properties: [
             "path": .init(type: "string", description: "Workspace-relative or absolute path to the file to register."),
             "description": .init(type: "string", description: "Optional description of the registered artifact.")
@@ -826,7 +857,7 @@ enum HarnessToolDefinitions {
 
     static let browserUseDefinition: ChatToolDefinition = definition(
         name: "browser_use",
-        description: "Interact with the built-in Limare web browser. Control web pages via navigation, reading text/DOM, clicking, typing, scrolling, and taking screenshots. Each conversation has its own tabs; page actions act on the current tab. A link or script that opens a new window opens a new tab and makes it current. While several tabs are open, every result lists them.",
+        description: "Interact with the built-in Limare web browser. Control web pages via navigation, reading text/DOM, clicking, typing, scrolling, and taking screenshots. Each conversation has its own tabs; page actions act on the current tab. A link or script that opens a new window opens a new tab and makes it current. While several tabs are open, every result lists them. get_readable extracts primary content and omits navigation. Use find_elements to discover links and get_text for broader page text.",
         properties: [
             "action": .init(type: "string", description: "The browser action: navigate, get_page_info, get_text, get_readable, find_elements, click, type, scroll, screenshot, wait_for_dom_stable; tabs: list_tabs, new_tab (optional url), switch_tab (tab_id), close_tab (tab_id, default the current tab)."),
             "url": .init(type: "string", description: "URL to navigate to: http/https (a local dev server such as http://localhost:5173 included), or a local file as file:// or an absolute path (a built index.html, a report). Required for navigate; optional for new_tab."),

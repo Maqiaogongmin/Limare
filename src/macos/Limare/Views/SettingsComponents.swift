@@ -351,8 +351,8 @@ public struct SettingsBadge: View {
     private var background: Color {
         switch tone {
         case .neutral: Color.primary.opacity(0.06)
-        case .positive: Color(red: 0x16 / 255, green: 0xA3 / 255, blue: 0x4A / 255).opacity(0.10)
-        case .danger: Color(red: 0xDC / 255, green: 0x26 / 255, blue: 0x26 / 255).opacity(0.10)
+        case .positive: AppColors.positiveText.opacity(0.10)
+        case .danger: AppColors.dangerText.opacity(0.10)
         }
     }
 }

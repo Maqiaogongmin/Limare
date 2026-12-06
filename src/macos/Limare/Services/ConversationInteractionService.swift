@@ -316,7 +316,7 @@ final class ConversationInteractionService {
         runs.startRun(
             conversationID: conversationID,
             modelSource: modelSource,
-            prompt: prompt,
+            prompt: userMessage.content,
             initialMessages: committedTranscript,
             onRunAdmitted: input.onRunAdmitted
         )

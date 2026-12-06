@@ -109,7 +109,6 @@ struct ExtensionCardItem: Identifiable, Equatable, Sendable {
     let readiness: ExtensionCardReadiness
     let primarySkill: Skill?
     let linkedMCPServers: [MCPServerConfig]
-    let linkedHooks: [HookSource]
     var addedAt: Date = .distantPast
     var usageCount: Int = 0
 
@@ -222,7 +221,6 @@ enum ExtensionCardProjection {
             readiness: cuReadiness,
             primarySkill: nil,
             linkedMCPServers: [],
-            linkedHooks: [],
             addedAt: .distantPast,
             usageCount: usageCounts["builtin:computer-use"] ?? 0
         ))
@@ -263,7 +261,6 @@ enum ExtensionCardProjection {
                 readiness: readiness,
                 primarySkill: skill,
                 linkedMCPServers: linked,
-                linkedHooks: [],
                 addedAt: skill.addedAt,
                 usageCount: skillUsage
             ))
@@ -302,7 +299,6 @@ enum ExtensionCardProjection {
                 readiness: readiness,
                 primarySkill: nil,
                 linkedMCPServers: [server],
-                linkedHooks: [],
                 addedAt: addedAt,
                 usageCount: usageCounts["mcp:\(server.id)"] ?? 0
             ))
@@ -353,7 +349,6 @@ enum ExtensionCardProjection {
                 readiness: readiness,
                 primarySkill: nil,
                 linkedMCPServers: [],
-                linkedHooks: [source],
                 addedAt: addedAt,
                 usageCount: usageCounts[hookCardID] ?? 0
             ))

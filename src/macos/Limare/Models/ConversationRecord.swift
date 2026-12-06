@@ -176,7 +176,6 @@ struct ConversationRecord: Identifiable, Codable, Equatable, Sendable {
     var thinkingLevelOverride: ThinkingLevel?
     var messages: [ChatMessage]
     var memoryEnabled: Bool
-    var status: String?
     var pinnedAt: Date?
     var archivedAt: Date?
     /// A manual marker or a reply that completed while the conversation was not being read.
@@ -202,11 +201,14 @@ struct ConversationRecord: Identifiable, Codable, Equatable, Sendable {
     var isNativeDelegationChild: Bool { nativeDelegationTaskID != nil }
     var schemaVersion: Int
 
-    /// The title as people see it: an untitled conversation reads "New Conversation" in the
-    /// current language, while `title` keeps the stored, language-independent value.
+    /// The title as people see it: an untitled conversation shows a bounded preview of its first
+    /// user message (or "New Conversation" before any message is sent), while `title` keeps the
+    /// stored, language-independent value until a formal title is set.
     var displayTitle: String {
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty || trimmed == Self.defaultTitle ? String(localized: "conversation.untitled", defaultValue: "New Conversation", comment: "The title of a conversation that has none yet; File > New Conversation is the command") : title
+        guard trimmed.isEmpty || trimmed == Self.defaultTitle else { return title }
+        return ConversationTitleGenerator.previewTitle(for: self)
+            ?? String(localized: "conversation.untitled", defaultValue: "New Conversation", comment: "The title of a conversation that has none yet; File > New Conversation is the command")
     }
 
     var isPinned: Bool {
@@ -249,7 +251,6 @@ struct ConversationRecord: Identifiable, Codable, Equatable, Sendable {
         thinkingLevelOverride: ThinkingLevel? = nil,
         messages: [ChatMessage] = [],
         memoryEnabled: Bool = true,
-        status: String? = nil,
         pinnedAt: Date? = nil,
         archivedAt: Date? = nil,
         nativeDelegationTaskID: UUID? = nil,
@@ -278,7 +279,6 @@ struct ConversationRecord: Identifiable, Codable, Equatable, Sendable {
         self.thinkingLevelOverride = thinkingLevelOverride
         self.messages = messages
         self.memoryEnabled = memoryEnabled
-        self.status = status
         self.pinnedAt = pinnedAt
         self.archivedAt = archivedAt
         self.nativeDelegationTaskID = nativeDelegationTaskID
@@ -299,7 +299,7 @@ struct ConversationRecord: Identifiable, Codable, Equatable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case id, title, createdAt, updatedAt, projectID, workspace, worktree, providerID, modelID, modelSource, subModelSource, subagentEnabled
-        case thinkingLevelOverride, messages, memoryEnabled, status, pinnedAt, archivedAt, isUnread, schemaVersion
+        case thinkingLevelOverride, messages, memoryEnabled, pinnedAt, archivedAt, isUnread, schemaVersion
         case nativeDelegationTaskID, nativeDelegationParentID, generatedTitleSourceMessageID
         case retractedRecoveryRunID, compactionMarkers, voiceCallRecords, forkParentConversationID, forkPointMessageID, forkWorkingDirectory
     }
@@ -324,7 +324,6 @@ struct ConversationRecord: Identifiable, Codable, Equatable, Sendable {
         }
         messages = try container.decode([ChatMessage].self, forKey: .messages)
         memoryEnabled = try container.decodeIfPresent(Bool.self, forKey: .memoryEnabled) ?? true
-        status = try container.decodeIfPresent(String.self, forKey: .status)
         pinnedAt = try container.decodeIfPresent(Date.self, forKey: .pinnedAt)
         archivedAt = try container.decodeIfPresent(Date.self, forKey: .archivedAt)
         isUnread = try container.decodeIfPresent(Bool.self, forKey: .isUnread) ?? false

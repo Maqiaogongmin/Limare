@@ -1,11 +1,27 @@
 import Foundation
 
 extension ProviderConfiguration {
-    var isOfficialOpenAIEndpoint: Bool {
-        guard let url = URLComponents(string: baseURL) else { return false }
+    public static func isOfficialOpenAIEndpoint(_ rawBaseURL: String) -> Bool {
+        guard let url = URLComponents(string: rawBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)) else { return false }
         return url.scheme?.lowercased() == "https" && url.host?.lowercased() == "api.openai.com"
             && url.port == nil && ["", "/", "/v1", "/v1/"].contains(url.path)
             && url.user == nil && url.password == nil && url.query == nil && url.fragment == nil
+    }
+
+    var isOfficialOpenAIEndpoint: Bool {
+        Self.isOfficialOpenAIEndpoint(baseURL)
+    }
+
+    public static func isGoogleGeminiBaseURL(_ rawBaseURL: String) -> Bool {
+        let trimmed = rawBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let host = URLComponents(string: trimmed)?.host?.lowercased() else {
+            return trimmed.lowercased().contains("generativelanguage.googleapis.com")
+        }
+        return host == "generativelanguage.googleapis.com"
+    }
+
+    public var isGoogleGeminiEndpoint: Bool {
+        Self.isGoogleGeminiBaseURL(baseURL)
     }
 }
 

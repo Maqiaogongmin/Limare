@@ -160,6 +160,12 @@ struct ConversationRow: View {
         }
 
         Button {
+            MessageClipboard.copy(text: conversation.id.uuidString)
+        } label: {
+            Label("Copy Conversation ID", systemImage: "doc.on.doc")
+        }
+
+        Button {
             renameText = conversation.displayTitle
             isRenaming = true
         } label: {

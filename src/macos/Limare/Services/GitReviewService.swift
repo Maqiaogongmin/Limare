@@ -107,7 +107,7 @@ struct GitReviewService: Sendable {
 
     // MARK: - Locating
 
-    /// Finds the repository the workspace is the root of.
+    /// Finds the repository associated with `workspace`, including ancestor or single direct child repos.
     func locate(workspace: URL) async -> Location {
         guard await configuration.commandLineToolsInstalled() else { return .unavailable(.gitNotInstalled) }
         let inside: Outcome
@@ -121,7 +121,17 @@ struct GitReviewService: Sendable {
             // No `.git` in the folder or above it is a plain folder; anything else is Git refusing
             // a repository (dubious ownership, permissions, a broken repository).
             if Self.enclosingGitEntry(of: workspace) == nil {
-                return .unavailable(.notRepository(nestedRepository: Self.nestedRepository(in: workspace)))
+                let nested = Self.nestedRepositories(in: workspace)
+                if nested.count == 1, let child = nested.first {
+                    if let childInside = try? await git(in: child, ["rev-parse", "--is-inside-work-tree"],
+                                                        timeout: Self.listingTimeout, allowFailure: true),
+                       childInside.exitCode == 0,
+                       childInside.stdout.trimmingCharacters(in: .whitespacesAndNewlines) == "true" {
+                        return .repository(root: child)
+                    }
+                    return .unavailable(.notRepository(nestedRepository: child.lastPathComponent))
+                }
+                return .unavailable(.notRepository(nestedRepository: nested.first?.lastPathComponent))
             }
             return .unavailable(.gitFailed(Self.summary(inside.stderr)))
         }
@@ -131,10 +141,8 @@ struct GitReviewService: Sendable {
         do {
             let top = try await git(in: workspace, ["rev-parse", "--show-toplevel"], timeout: Self.listingTimeout)
             let toplevel = URL(fileURLWithPath: top.stdout.trimmingCharacters(in: .newlines), isDirectory: true)
-            if Self.canonical(toplevel) != Self.canonical(workspace) {
-                return .unavailable(.notRepositoryRoot(repositoryRoot: toplevel.path))
-            }
-            return .repository(root: workspace)
+            let root = Self.canonical(toplevel) == Self.canonical(workspace) ? workspace : toplevel
+            return .repository(root: root)
         } catch {
             return .unavailable(.gitFailed(error.localizedDescription))
         }
@@ -146,26 +154,92 @@ struct GitReviewService: Sendable {
 
     /// The nearest `.git` at or above `folder`.
     static func enclosingGitEntry(of folder: URL) -> URL? {
-        var current = folder.standardizedFileURL
+        guard folder.isFileURL else { return nil }
+        var current = URL(fileURLWithPath: folder.standardizedFileURL.path)
+        guard current.path.hasPrefix("/") else { return nil }
         while true {
             let entry = current.appendingPathComponent(".git")
             if FileManager.default.fileExists(atPath: entry.path) { return entry }
+            if current.path == "/" { return nil }
             let parent = current.deletingLastPathComponent()
-            if parent.path == current.path { return nil }
+            if parent.path == current.path || parent.path.count >= current.path.count { return nil }
             current = parent
         }
     }
 
-    /// A direct subfolder that is a repository of its own, named in the "open it instead" hint.
-    /// One level only; nothing is searched deeper.
-    static func nestedRepository(in workspace: URL) -> String? {
+    /// Direct subfolders that are Git repositories of their own, sorted by name.
+    static func nestedRepositories(in workspace: URL) -> [URL] {
         let children = (try? FileManager.default.contentsOfDirectory(at: workspace, includingPropertiesForKeys: [.isDirectoryKey],
                                                                       options: [.skipsHiddenFiles])) ?? []
         return children
-            .filter { FileManager.default.fileExists(atPath: $0.appendingPathComponent(".git").path) }
-            .map(\.lastPathComponent)
-            .sorted()
-            .first
+            .filter { child in
+                let isDir = (try? child.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+                return isDir && FileManager.default.fileExists(atPath: child.appendingPathComponent(".git").path)
+            }
+            .map { workspace.appendingPathComponent($0.lastPathComponent, isDirectory: true) }
+            .sorted { $0.lastPathComponent < $1.lastPathComponent }
+    }
+
+    /// Infers a Git repository root from files or shell `cwd`s touched by `conversation` (or recent
+    /// same-project siblings), prioritizing write/edit calls over reads.
+    static func discoverTouchedRepository(
+        in conversation: ConversationRecord,
+        siblings: [ConversationRecord],
+        workspace: URL
+    ) -> URL? {
+        let recentSiblings = siblings
+            .filter { $0.id != conversation.id && !$0.isNativeDelegationChild }
+            .sorted { $0.updatedAt > $1.updatedAt }
+            .prefix(10)
+        for record in [conversation] + recentSiblings {
+            var writePaths: [String] = []
+            var otherPaths: [String] = []
+            for message in record.messages.reversed() {
+                for call in message.toolCalls.reversed() {
+                    let name = call.name
+                    if name == "file_write" || name.hasSuffix("file_write") ||
+                       name == "file_edit" || name.hasSuffix("file_edit") {
+                        if let raw = ToolCallFileTargetResolver.extractPath(from: call) {
+                            writePaths.append(raw)
+                        }
+                    } else if name == "file_read" || name.hasSuffix("file_read") {
+                        if let raw = ToolCallFileTargetResolver.extractPath(from: call) {
+                            otherPaths.append(raw)
+                        }
+                    } else if name == "shell_execute" || name.hasSuffix("shell_execute"),
+                              !call.input.isEmpty,
+                              let data = call.input.data(using: .utf8),
+                              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                              let cwd = (json["cwd"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                              !cwd.isEmpty {
+                        otherPaths.append(cwd)
+                    }
+                }
+            }
+            for raw in writePaths + otherPaths {
+                let expanded = (raw as NSString).expandingTildeInPath
+                let url = expanded.hasPrefix("/")
+                    ? URL(fileURLWithPath: expanded)
+                    : workspace.appendingPathComponent(expanded)
+                let candidate = url.standardizedFileURL
+                let fm = FileManager.default
+                var isDirectory: ObjCBool = false
+                let probeDir: URL
+                if fm.fileExists(atPath: candidate.path, isDirectory: &isDirectory) {
+                    probeDir = isDirectory.boolValue ? candidate : candidate.deletingLastPathComponent()
+                } else {
+                    let parent = candidate.deletingLastPathComponent()
+                    guard fm.fileExists(atPath: parent.path, isDirectory: &isDirectory), isDirectory.boolValue else {
+                        continue
+                    }
+                    probeDir = parent
+                }
+                if let entry = enclosingGitEntry(of: probeDir) {
+                    return entry.deletingLastPathComponent()
+                }
+            }
+        }
+        return nil
     }
 
     // MARK: - File list

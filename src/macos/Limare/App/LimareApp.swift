@@ -70,7 +70,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         Task { @MainActor in
-            // App-level cleanup: Remote Access ALWAYS stops, independent of conversation state
+            // App-level cleanup: Remote Access and ephemeral background shells ALWAYS stop on quit
+            appState.conversationRuns.backgroundShells.stopAll()
             await appState.remoteAccess.stop()
 
             // Conversation-level cleanup: only if an active conversation exists

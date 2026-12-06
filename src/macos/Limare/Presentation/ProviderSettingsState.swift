@@ -118,16 +118,17 @@ final class ProviderSettingsState {
 
     func selectAcquisition(_ method: CredentialAcquisitionMethod) {
         cancelOperation()
-        let kind: ProviderCredentialKind = switch method {
-        case .manualAPIKey, .vendorWebAPIKey: .apiKey
-        case .authorizationCodePKCE: .oauthAccessToken
-        case .azureAPIKey: .azureAPIKey
-        case .none: .none
-        }
-        let id = method == .vendorWebAPIKey ? "openrouter-web-key" : method == .authorizationCodePKCE ? "chatgpt-account" : "legacy-api-key"
-        draft.authenticationSelection = .init(credentialKind: kind, acquisitionMethod: method, authenticationIdentityID: id)
+        draft.authenticationSelection = .init(
+            credentialKind: method.credentialKind,
+            acquisitionMethod: method,
+            authenticationIdentityID: method.defaultIdentityID
+        )
         draft.hasStoredSecret = false
         pendingAPIKey = nil
+    }
+
+    private static var kimiCatalogLoadedStatusMessage: String {
+        String(localized: "Loaded \(ProviderOfficialCatalog.kimiModels.count) official Kimi models (\(ProviderOfficialCatalog.kimiVersion)). Account access requires Quick Test; catalog loading does not verify it.")
     }
 
     func authenticate(store: ProviderStore, newAccount: Bool = false) {
@@ -352,7 +353,7 @@ final class ProviderSettingsState {
                 self.userStatusMessage = models.isEmpty
                     ? String(localized: "Provider connected. The models endpoint returned no model IDs.")
                     : String(localized: "Provider connected and \(models.count) models discovered.")
-                if updated.providerIdentity == .kimiCode { self.userStatusMessage = String(localized: "Loaded four official Kimi models (2026-10-08). Account access requires Quick Test; catalog loading does not verify it.") }
+                if updated.providerIdentity == .kimiCode { self.userStatusMessage = Self.kimiCatalogLoadedStatusMessage }
                 if updated.lastDiscovery?.completeness?.isComplete == false { self.userStatusMessage = String(localized: "The provider list may be incomplete. Existing models and settings were preserved.") }
                 self.activeOperation = .idle
             } catch is CancellationError {
@@ -442,7 +443,7 @@ final class ProviderSettingsState {
                 self.userStatusMessage = models.isEmpty
                     ? String(localized: "The models endpoint returned no model IDs.")
                     : String(localized: "Fetched and enriched \(models.count) models.")
-                if updated.providerIdentity == .kimiCode { self.userStatusMessage = String(localized: "Loaded four official Kimi models (2026-10-08). Account access requires Quick Test; catalog loading does not verify it.") }
+                if updated.providerIdentity == .kimiCode { self.userStatusMessage = Self.kimiCatalogLoadedStatusMessage }
                 if updated.lastDiscovery?.completeness?.isComplete == false { self.userStatusMessage = String(localized: "The provider list may be incomplete. Existing models and settings were preserved.") }
                 self.activeOperation = .idle
             } catch is CancellationError {

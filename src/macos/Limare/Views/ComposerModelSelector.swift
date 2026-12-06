@@ -140,8 +140,6 @@ struct ComposerModelSelector: View {
         if appState.modelGroups.defaultPrimaryGroupId == group.id { uses.append(String(localized: "Chat default")) }
         if appState.modelGroups.defaultSubGroupId == group.id { uses.append(String(localized: "Helper")) }
         if appState.modelGroups.visionGroupId == group.id { uses.append(String(localized: "Images")) }
-        if appState.modelGroups.voiceInputGroupId == group.id { uses.append(String(localized: "Voice input")) }
-        if appState.modelGroups.voiceOutputGroupId == group.id { uses.append(String(localized: "Voice output")) }
         guard !uses.isEmpty else { return group.name }
         return "\(group.name) · \(uses.joined(separator: ", "))"
     }

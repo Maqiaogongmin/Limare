@@ -15,12 +15,8 @@ struct ExtensionCardDetailSheet: View {
 
     @State private var presentedMCP: MCPServerConfig?
     @State private var presentedSkill: Skill?
-    @State private var presentedHook: HookSource?
-    @State private var presentedHookReview: HookSource?
     @State private var authErrorMessage: String?
     @State private var showUninstallConfirm = false
-    @State private var showRemoveHookConfirm = false
-    @State private var showRemoveMCPConfirm = false
 
     private var liveCard: ExtensionCardItem? {
         ExtensionCardProjection.build(
@@ -37,57 +33,50 @@ struct ExtensionCardDetailSheet: View {
     }
 
     var body: some View {
-        if let card = liveCard {
-            Group {
-                if let source = presentedHookReview {
-                    HookReviewSheet(
-                        source: source,
-                        onComplete: { presentedHookReview = nil },
-                        onCancel: { presentedHookReview = nil }
-                    )
-                } else if let selected = presentedMCP,
-                          let server = appState.mcp.servers.first(where: { $0.id == selected.id }) {
-                    MCPManagementSheet(server: server, state: mcpState, onBack: {
-                        presentedMCP = nil
-                        mcpState.resetSheetState()
-                    }, onDelete: {
-                        presentedMCP = nil
-                        mcpState.resetSheetState()
-                    })
-                } else if let selected = presentedSkill, let skill = card.primarySkill, skill.id == selected.id {
-                    SkillDetailSheet(skill: skill, state: skillState, onBack: {
-                        presentedSkill = nil
-                        skillState.resetSheetState()
-                    })
-                } else if let selected = presentedHook,
-                          let source = appState.hooks.sources.first(where: { $0.id == selected.id }) {
-                    HookDetailSheet(source: source, state: hookState, onBack: {
-                        presentedHook = nil
-                        hookState.resetSheetState()
-                    }, onDelete: {
-                        presentedHook = nil
-                        hookState.resetSheetState()
-                    })
-                } else if case .standaloneMCP(let serverID) = card.origin,
-                          let server = appState.mcp.servers.first(where: { $0.id == serverID }) {
-                    MCPManagementSheet(server: server, state: mcpState)
-                } else if case .standaloneHook(let sourceID) = card.origin,
-                          let source = appState.hooks.sources.first(where: { $0.id == sourceID }) {
-                    HookDetailSheet(source: source, state: hookState)
-                } else {
-                    overview(for: card)
+        Group {
+            if let card = liveCard {
+                Group {
+                    if let selected = presentedMCP,
+                       let server = appState.mcp.servers.first(where: { $0.id == selected.id }) {
+                        MCPManagementSheet(server: server, state: mcpState, onBack: {
+                            presentedMCP = nil
+                            mcpState.resetSheetState()
+                        }, onDelete: {
+                            appState.skills.rescan()
+                            if liveCard == nil { dismiss() }
+                            presentedMCP = nil
+                            mcpState.resetSheetState()
+                        })
+                    } else if let selected = presentedSkill, let skill = card.primarySkill, skill.id == selected.id {
+                        SkillDetailSheet(skill: skill, state: skillState, onBack: {
+                            presentedSkill = nil
+                            skillState.resetSheetState()
+                        })
+                    } else if case .standaloneMCP(let serverID) = card.origin,
+                              let server = appState.mcp.servers.first(where: { $0.id == serverID }) {
+                        MCPManagementSheet(server: server, state: mcpState)
+                    } else if case .standaloneHook(let sourceID) = card.origin,
+                              let source = appState.hooks.sources.first(where: { $0.id == sourceID }) {
+                        HookDetailSheet(source: source, state: hookState)
+                    } else {
+                        overview(for: card)
+                    }
                 }
+            } else {
+                VStack(spacing: AppSpacing.medium) {
+                    Text("Extension no longer available.")
+                        .font(AppTypography.interface)
+                        .foregroundStyle(AppColors.textSecondary)
+                    Button("Done") { dismiss() }
+                        .buttonStyle(.charcoalProminent)
+                }
+                .padding(AppSpacing.xLarge)
+                .frame(minWidth: 400, minHeight: 220)
             }
-        } else {
-            VStack(spacing: AppSpacing.medium) {
-                Text("Extension no longer available.")
-                    .font(AppTypography.interface)
-                    .foregroundStyle(AppColors.textSecondary)
-                Button("Done") { dismiss() }
-                    .buttonStyle(.charcoalProminent)
-            }
-            .padding(AppSpacing.xLarge)
-            .frame(minWidth: 400, minHeight: 220)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            appState.skills.rescan(workspaceURL: activeEffectiveWorkspaceURL ?? appState.workspace.url)
+            if liveCard == nil { dismiss() }
         }
     }
 
@@ -107,14 +96,14 @@ struct ExtensionCardDetailSheet: View {
                             computerUsePermissionsSection
                         }
 
-                        if !card.linkedMCPServers.isEmpty || card.primarySkill != nil || !card.linkedHooks.isEmpty {
+                        if !card.linkedMCPServers.isEmpty || card.primarySkill != nil {
                             ingredientsSection(for: card)
                         }
                     }
                     .padding(AppSpacing.standard)
                 }
 
-                if card.primarySkill != nil || !card.linkedHooks.isEmpty || !card.linkedMCPServers.isEmpty {
+                if card.primarySkill != nil {
                     Divider()
                     footerView(for: card)
                 }
@@ -133,34 +122,6 @@ struct ExtensionCardDetailSheet: View {
                 Button(String(localized: "Cancel"), role: .cancel) {}
             } message: {
                 Text("This moves the extension folder to the Trash. Any connected MCP servers can be managed separately if needed.")
-            }
-            .confirmationDialog("Delete MCP Connection?", isPresented: $showRemoveMCPConfirm, titleVisibility: .visible) {
-                Button("Delete", role: .destructive) {
-                    if case .standaloneMCP(let serverID) = card.origin {
-                        do { try appState.mcp.delete(id: serverID); dismiss() }
-                        catch { authErrorMessage = error.localizedDescription }
-                    }
-                }
-                Button("Cancel", role: .cancel) {}
-            } message: {
-                Text("The connection and its saved credentials will be removed.")
-            }
-            .confirmationDialog(
-                "Remove Hook?",
-                isPresented: $showRemoveHookConfirm,
-                titleVisibility: .visible
-            ) {
-                Button("Remove Hook", role: .destructive) {
-                    if let hook = card.linkedHooks.first {
-                        appState.hooks.removeSource(sourceID: hook.id)
-                        dismiss()
-                    }
-                }
-                Button("Cancel", role: .cancel) {}
-            } message: {
-                if let hook = card.linkedHooks.first {
-                    Text("Remove “\(hook.name)” from Limare? Its files will remain on disk.")
-                }
             }
     }
 
@@ -242,12 +203,6 @@ struct ExtensionCardDetailSheet: View {
                 : String(localized: "Configure Credentials…")
             Button(label) {
                 authenticateMCP(serverID: authTarget.id)
-            }
-            .buttonStyle(.settingsOutline)
-            .controlSize(.small)
-        } else if let untrustedHook = card.linkedHooks.first(where: { !appState.hooks.isTrusted(source: $0) }) {
-            Button("Review Trust…") {
-                presentedHookReview = untrustedHook
             }
             .buttonStyle(.settingsOutline)
             .controlSize(.small)
@@ -457,50 +412,6 @@ struct ExtensionCardDetailSheet: View {
                     .buttonStyle(.plain)
                 }
             }
-
-            if !card.linkedHooks.isEmpty {
-                SettingsSection(title: "Automation Hooks (\(card.linkedHooks.count))") {
-                    VStack(spacing: 0) {
-                        ForEach(Array(card.linkedHooks.enumerated()), id: \.element.id) { index, source in
-                            if index > 0 { SettingsDivider() }
-                            Button {
-                                if appState.hooks.isTrusted(source: source) {
-                                    presentedHook = source
-                                } else {
-                                    presentedHookReview = source
-                                }
-                            } label: {
-                                HStack(spacing: AppSpacing.small) {
-                                    Image(systemName: "arrow.triangle.branch")
-                                        .font(.system(size: 13))
-                                        .foregroundStyle(AppColors.textSecondary)
-                                        .frame(width: 18)
-
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(source.name)
-                                            .font(AppTypography.interfaceMedium)
-                                            .foregroundStyle(AppColors.textPrimary)
-                                        let handlerCount = source.config.hooks.values.flatMap { $0 }.reduce(0) { $0 + $1.hooks.count }
-                                        Text("\(handlerCount) handlers")
-                                            .font(AppTypography.interfaceSecondary)
-                                            .foregroundStyle(AppColors.textSecondary)
-                                    }
-
-                                    Spacer()
-
-                                    Image(systemName: "chevron.right")
-                                        .font(.system(size: 11, weight: .semibold))
-                                        .foregroundStyle(AppColors.textMuted)
-                                }
-                                .padding(.horizontal, AppSpacing.medium)
-                                .padding(.vertical, AppSpacing.small)
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                }
-            }
         }
     }
 
@@ -527,27 +438,6 @@ struct ExtensionCardDetailSheet: View {
                     .buttonStyle(.settingsOutline)
                     .controlSize(.small)
                 }
-            } else if case .standaloneMCP = card.origin {
-                Spacer()
-                Button("Delete…", role: .destructive) { showRemoveMCPConfirm = true }
-                    .buttonStyle(.settingsOutline)
-                    .controlSize(.small)
-            } else if let hook = card.linkedHooks.first {
-                Button {
-                    NSWorkspace.shared.activateFileViewerSelecting([hook.configURL])
-                } label: {
-                    Label("Reveal in Finder", systemImage: "folder")
-                }
-                .buttonStyle(.settingsOutline)
-                .controlSize(.small)
-
-                Spacer()
-
-                Button("Remove Hook…", role: .destructive) {
-                    showRemoveHookConfirm = true
-                }
-                .buttonStyle(.settingsOutline)
-                .controlSize(.small)
             }
         }
         .padding(.horizontal, AppSpacing.medium)

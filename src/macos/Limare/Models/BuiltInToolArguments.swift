@@ -16,6 +16,7 @@ struct ShellArguments: Decodable {
     let timeoutSeconds: TimeInterval?
     let sandboxPermissions: String?
     let justification: String?
+    let runInBackground: Bool?
 
     /// Codex's escalation request: write outside the working folder and temp, once approved.
     var requiresEscalation: Bool { sandboxPermissions == "require_escalated" }
@@ -27,6 +28,21 @@ struct ShellArguments: Decodable {
         case timeoutSeconds = "timeout_seconds"
         case sandboxPermissions = "sandbox_permissions"
         case justification
+        case runInBackground = "run_in_background"
+    }
+}
+
+struct ShellTaskArguments: Decodable {
+    let action: String
+    let taskID: String?
+    let tailLines: Int?
+    let timeoutSeconds: Double?
+
+    enum CodingKeys: String, CodingKey {
+        case action
+        case taskID = "task_id"
+        case tailLines = "tail_lines"
+        case timeoutSeconds = "timeout_seconds"
     }
 }
 
@@ -93,4 +109,6 @@ struct FileSearchArguments: Decodable {
     let mode: String?
     let regex: Bool?
     let max_results: Int?
+    let glob: String?
+    let context_lines: Int?
 }

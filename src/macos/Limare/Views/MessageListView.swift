@@ -160,7 +160,7 @@ struct MessageListView: View {
                 }
             }
             .onAppear {
-                coordinator.recordUserMessageID(messages.last(where: { $0.role == .user })?.id)
+                coordinator.recordUserMessageID(messages.last(where: \.isUserPrompt)?.id)
                 if let target = viewport.rebuildTarget {
                     // Rebuilt after a blank viewport while the user was reading earlier rows.
                     viewport.rebuildTarget = nil
@@ -401,9 +401,8 @@ private struct CompactionStatusLine: View {
                         .monospacedDigit()
                 }
             case .finished(let before, let after):
-                let saved = max(0, before - after)
-                Text("Conversation compacted · \(Self.tokens(saved)) tokens saved")
-                    .help("The model now reads a summary of the conversation up to here (about \(Self.tokens(before)) → \(Self.tokens(after)) tokens). The transcript is unchanged.")
+                Text("Conversation compacted · summary ~\(Self.tokens(after)) tokens")
+                    .help("Original transcript about \(Self.tokens(before)) tokens; compacted summary about \(Self.tokens(after)) tokens. Full history is preserved.")
             case .failed(let message):
                 Image(systemName: "exclamationmark.triangle.fill")
                     .foregroundStyle(.secondary)
@@ -454,7 +453,8 @@ private struct TranscriptEntryView: View, Equatable {
             if entry.history != nil || !finalPlanCalls.isEmpty {
                 let history = entry.history ?? []
                 DisclosureGroup {
-                    VStack(alignment: .leading, spacing: AppSpacing.xxSmall) {
+                    // Keep the outer transcript measured, but build long execution histories on demand.
+                    LazyVStack(alignment: .leading, spacing: AppSpacing.xxSmall) {
                         if entry.row.hidesReasoning, let reasoning = message.reasoningContent, !reasoning.isEmpty {
                             ReasoningDisclosureView(reasoning: reasoning, state: message.state, hasVisibleOutput: ReasoningDisclosureView.hasVisibleOutput(content: message.content, toolCalls: message.toolCalls))
                         }
@@ -484,6 +484,9 @@ private struct TranscriptEntryView: View, Equatable {
                 // What the user answered is their own words, so it stays out of the fold.
                 ForEach(entry.answeredQuestionCalls) { toolCall in
                     AnsweredQuestionsView(toolCall: toolCall)
+                }
+                if !entry.delegationCalls.isEmpty {
+                    InlineSubagentTaskCards(toolCalls: entry.delegationCalls)
                 }
             }
             MessageRow(
@@ -596,7 +599,9 @@ private struct MessageRow: View, Equatable {
         let presentation = row.presentation
 
         return HStack(alignment: .top, spacing: 0) {
-            if message.role == .user {
+            if message.isSystemNotice {
+                SystemNoticeRow(message: message)
+            } else if message.role == .user {
                 Spacer(minLength: AppLayout.messageGutterMinimumWidth)
 
                 VStack(alignment: .trailing, spacing: AppSpacing.xxSmall) {
@@ -668,11 +673,7 @@ private struct MessageRow: View, Equatable {
                 VStack(alignment: .leading, spacing: AppSpacing.xxSmall) {
                     ForEach(message.toolCalls) { toolCall in
                         if !hiddenToolCallIDs.contains(toolCall.id) {
-                            if toolCall.name == "delegate_task" {
-                                AgentRunGroupView(toolCall: toolCall)
-                            } else {
-                                ToolCallCard(toolCall: toolCall)
-                            }
+                            ToolCallCard(toolCall: toolCall)
                         }
                     }
                 }
@@ -1192,6 +1193,88 @@ struct ConversationErrorLine: View {
     }
 }
 
+/// System-delivered runtime notices (background shell completions, subagent results) rendered as
+/// a left-aligned, collapsible status row — never as a right-aligned user prompt bubble.
+private struct SystemNoticeRow: View {
+    let message: ChatMessage
+    @State private var isExpanded = false
+
+    private var iconName: String {
+        if message.content.hasPrefix(ChatMessage.backgroundShellNoticePrefix) {
+            return "terminal"
+        }
+        if message.content.hasPrefix(ChatMessage.systemNoticePrefix) {
+            return "person.2"
+        }
+        return "bell"
+    }
+
+    private var collapsedSummary: String {
+        let firstLine = message.content
+            .split(omittingEmptySubsequences: true, whereSeparator: \.isNewline)
+            .first
+            .map(String.init) ?? ""
+        var summary = firstLine.trimmingCharacters(in: .whitespacesAndNewlines)
+        for prefix in ChatMessage.legacySystemNoticePrefixes {
+            if summary.hasPrefix(prefix) {
+                summary = String(summary.dropFirst(prefix.count))
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                break
+            }
+        }
+        let deliverySuffix = "This is a delivery from the system, not a new request from the user."
+        if summary.hasSuffix(deliverySuffix) {
+            summary = String(summary.dropLast(deliverySuffix.count))
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return summary.isEmpty ? String(localized: "System notice") : summary
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: AppSpacing.xSmall) {
+            Button {
+                withAnimation(AppMotion.resolved(AppMotion.standard)) {
+                    isExpanded.toggle()
+                }
+            } label: {
+                HStack(spacing: AppSpacing.xSmall) {
+                    Image(systemName: iconName)
+                        .font(.system(size: 10, weight: .medium))
+                    Text(collapsedSummary)
+                        .font(.system(size: 12))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 10, weight: .semibold))
+                        .rotationEffect(.degrees(isExpanded ? 90 : 0))
+                }
+                .foregroundStyle(.secondary)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if isExpanded {
+                Divider()
+                Text(message.content)
+                    .font(.system(size: 11.5, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(.horizontal, AppSpacing.small)
+        .padding(.vertical, AppSpacing.xSmall)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: AppRadius.row, style: .continuous)
+                .fill(AppColors.noticeFill)
+        )
+        .accessibilityIdentifier("transcript.systemNotice")
+    }
+}
+
 /// A reply the runtime wrote, not the model ("Request failed.", "Stopped."): a small status
 /// line, not prose.
 private struct RuntimeNoticeLabel: View {
@@ -1606,6 +1689,8 @@ enum TranscriptTurnGrouping {
         /// Folded question calls the user resolved, in order; their questions and answers show
         /// outside the fold.
         let answeredQuestionCalls: [ToolCallRecord]
+        /// Folded `delegate_task` calls, surfaced outside the fold as monochrome jump cards.
+        let delegationCalls: [ToolCallRecord]
         /// The turn's latest `update_plan` checklist, shown outside the fold and updated in place
         /// as steps complete.
         let planItems: [ToolCallDetail.PlanItem]
@@ -1630,6 +1715,7 @@ enum TranscriptTurnGrouping {
                 unsuccessfulCount: 0,
                 pinnedToolCalls: [],
                 answeredQuestionCalls: [],
+                delegationCalls: [],
                 planItems: message.role == .assistant ? ToolCallDetail.latestPlan(in: message.toolCalls) : []
             )
         }
@@ -1652,6 +1738,7 @@ enum TranscriptTurnGrouping {
                 unsuccessfulCount: calls.filter { isUnsuccessful($0.state) && ShellRunPresentation.finishedNonzeroExitCode($0) == nil }.count,
                 pinnedToolCalls: calls.filter { mayHaveLeftChanges($0.state) },
                 answeredQuestionCalls: calls.filter { $0.questionResolution != nil },
+                delegationCalls: calls.filter { $0.name == "delegate_task" },
                 planItems: ToolCallDetail.latestPlan(in: turnCalls)
             )
         }

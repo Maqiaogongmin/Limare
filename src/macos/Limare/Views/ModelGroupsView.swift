@@ -183,7 +183,7 @@ private struct GroupSidebarRow: View {
 
                 Spacer()
 
-                ForEach(state.roleBadges(for: group, store: appState.modelGroups, speechServices: appState.speechServices), id: \.self) { badge in
+                ForEach(state.roleBadges(for: group, store: appState.modelGroups), id: \.self) { badge in
                     SettingsBadge(badge)
                 }
             }
@@ -360,7 +360,7 @@ private struct ModelGroupDetailView: View {
                         .font(.caption)
                         .foregroundStyle(AppColors.textSecondary)
 
-                    ForEach(state.roleBadges(for: group, store: appState.modelGroups, speechServices: appState.speechServices), id: \.self) { badge in
+                    ForEach(state.roleBadges(for: group, store: appState.modelGroups), id: \.self) { badge in
                         SettingsBadge(badge)
                     }
                 }
@@ -380,7 +380,11 @@ private struct ModelGroupDetailView: View {
 
     private var modelsSection: some View {
         SettingsSection(title: "Models") {
-            let members = state.resolvedMembers(for: group, providers: appState.providers.providers, store: appState.modelGroups)
+            let members = state.resolvedMembers(
+                for: group,
+                providers: appState.providers.providers,
+                store: appState.modelGroups
+            )
 
             if members.isEmpty {
                 VStack(spacing: AppSpacing.small) {
@@ -524,9 +528,6 @@ private struct ModelGroupDetailView: View {
             SettingsBadge(status.readiness.label, tone: .positive)
         case .capabilityUnknown:
             SettingsBadge(status.readiness.label)
-        case .protocolUnsupported(_, let reason):
-            SettingsBadge("Protocol Unsupported")
-                .help(reason)
         case .credentialMissing:
             SettingsBadge("Credential Missing")
         case .modelRemoved:

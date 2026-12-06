@@ -7,7 +7,6 @@ public final class GeminiTTSClient: Sendable {
     public static let maxChunkCharacters: Int = 2000 // Provable bound: even if every character is 4 UTF-8 bytes, 2000 * 4 = 8000 <= 8192
     public static let maxChunkBytes: Int = 8000 // Strict UTF-8 byte boundary, strictly below 8,192 max input tokens
     public static let maxInputTokens: Int = 8192
-    public static let maxOutputTokens: Int = 16384
     public static let defaultTimeoutSeconds: TimeInterval = 120.0
 
     private let session: URLSession
@@ -42,16 +41,6 @@ public final class GeminiTTSClient: Sendable {
     /// ("待真实端到端验收").
     public static func conservativeTokenEstimate(_ text: String) -> Int {
         return text.utf8.count
-    }
-
-    /// Backward-compatible alias for conservativeTokenEstimate.
-    public static func provableUpperTokenBound(_ text: String) -> Int {
-        return conservativeTokenEstimate(text)
-    }
-
-    /// Backward-compatible alias for conservativeTokenEstimate.
-    public static func estimateTokenCount(_ text: String) -> Int {
-        return conservativeTokenEstimate(text)
     }
 
     public func synthesizeSpeech(

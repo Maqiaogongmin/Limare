@@ -22,7 +22,6 @@ public enum VoiceOutputError: LocalizedError, Equatable, Sendable {
     case playbackFailed(String)
     /// A later chunk failed after earlier parts were already spoken.
     case partFailed(part: Int, total: Int, reason: String)
-    case cancelled
 
     public var errorDescription: String? {
         switch self {
@@ -40,8 +39,6 @@ public enum VoiceOutputError: LocalizedError, Equatable, Sendable {
             return String(localized: "Audio playback failed: \(reason)")
         case .partFailed(let part, let total, let reason):
             return String(localized: "Stopped reading at part \(part)/\(total): \(reason)")
-        case .cancelled:
-            return String(localized: "Voice output was cancelled.")
         }
     }
 }

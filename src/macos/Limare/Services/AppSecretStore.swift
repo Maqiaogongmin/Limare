@@ -297,5 +297,3 @@ final class ProviderSecretStore: SecretStoring, @unchecked Sendable {
     }
 
 }
-
-typealias KeychainSecretStore = ProviderSecretStore

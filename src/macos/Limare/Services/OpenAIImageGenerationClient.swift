@@ -73,14 +73,10 @@ public final class OpenAIImageGenerationClient: Sendable {
     ) async throws -> OpenAIImageGenerationResponse {
         let trimmedModelID = modelID.trimmingCharacters(in: .whitespacesAndNewlines)
         let isImagen = trimmedModelID.lowercased().hasPrefix("imagen")
-        let trimmedBase = provider.baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        let hasV1Beta = trimmedBase.lowercased().contains("v1beta")
         let suffix = isImagen ? ":predict" : ":generateContent"
-        let endpointName = hasV1Beta ? "models/\(trimmedModelID)\(suffix)" : "v1beta/models/\(trimmedModelID)\(suffix)"
-        let endpointURL = try EndpointBuilder.endpoint(
+        let endpointURL = try EndpointBuilder.geminiV1BetaEndpoint(
             baseURL: provider.baseURL,
-            appendV1Suffix: false,
-            endpoint: endpointName
+            suffix: "models/\(trimmedModelID)\(suffix)"
         )
 
         var request = URLRequest(url: endpointURL)
@@ -92,9 +88,6 @@ public final class OpenAIImageGenerationClient: Sendable {
             apiKey: apiKey,
             isChat: false
         )
-        if let key = apiKey?.trimmingCharacters(in: .whitespacesAndNewlines), !key.isEmpty {
-            request.setValue(key, forHTTPHeaderField: "x-goog-api-key")
-        }
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
 

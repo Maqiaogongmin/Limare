@@ -1957,6 +1957,115 @@ final class ProviderUsageTests: XCTestCase {
         XCTAssertTrue(ConversationRunCoordinator.searchTokens(from: "s3Upload").contains("upload"))
         XCTAssertTrue(ConversationRunCoordinator.searchTokens(from: "读取并编辑MCP配置").contains("mcp"))
     }
+
+    func testAcceptsRetryAfterAndUsageKindOverrides() {
+        XCTAssertTrue(OpenAICompatibleClient.acceptsRetryAfter(status: 429))
+        XCTAssertTrue(OpenAICompatibleClient.acceptsRetryAfter(status: 503))
+        XCTAssertTrue(OpenAICompatibleClient.acceptsRetryAfter(status: 400))
+        XCTAssertFalse(OpenAICompatibleClient.acceptsRetryAfter(status: 524))
+        XCTAssertFalse(OpenAICompatibleClient.acceptsRetryAfter(status: 504))
+        XCTAssertFalse(OpenAICompatibleClient.acceptsRetryAfter(status: 502))
+        XCTAssertEqual(UsageKind.title.maxTransientAttemptsOverride, 1)
+        XCTAssertEqual(UsageKind.title.requestTimeoutSeconds, 15)
+        XCTAssertNil(UsageKind.chat.maxTransientAttemptsOverride)
+        XCTAssertNil(UsageKind.chat.requestTimeoutSeconds)
+    }
+
+    func testTitlePlanAndInferenceOptionsPropagateConversationID() {
+        let convID = UUID()
+        let directOptions = ChatInferenceOptions(usageKind: .title, conversationID: convID)
+        XCTAssertEqual(directOptions.conversationID, convID)
+
+        let model = ProviderModel(id: "deepseek-flash", displayName: "Flash")
+        let plan = ConversationTitleGenerator.requestPlan(summary: "User: hi\nAssistant: hello", model: model, conversationID: convID)
+        XCTAssertEqual(plan.options.conversationID, convID)
+        XCTAssertEqual(plan.options.usageKind, .title)
+    }
+
+    func testCompactionSourceEmitsCanonicalAttachmentURI() {
+        let att = ChatAttachment(
+            kind: .text,
+            filename: "plan.md",
+            relativePath: "attachments/doc-123.md",
+            mimeType: "text/markdown",
+            byteCount: 1200
+        )
+        let msg = ChatMessage(role: .user, content: "Follow the plan", attachments: [att])
+        let source = ContextCompactionSourceBuilder.buildUserSourceMessage(previousSummary: nil, messages: [msg])
+        XCTAssertTrue(source.contains("URI: limare://attachments/doc-123.md"))
+        XCTAssertFalse(source.contains("URI: attachments/doc-123.md"))
+    }
+
+    func testRequiredCompletedMutationToolsIgnoresEnglishVerbsInPreviousSummary() {
+        let previousSummary = """
+        We need to update the UI and save settings, then delete old cache.
+        - file_edit [completed]: foo.swift
+        - `shell_execute` [completed]: swift test
+        """
+        let tools = ContextCompactionSourceBuilder.requiredCompletedMutationTools(in: [], previousSummary: previousSummary)
+        XCTAssertEqual(tools, Set(["file_edit", "shell_execute"]))
+        XCTAssertFalse(tools.contains("update"))
+        XCTAssertFalse(tools.contains("save"))
+        XCTAssertFalse(tools.contains("delete"))
+    }
+
+    func testInitialWorkingSetSoftReductionSkipsNegligibleBatchOn1MModel() {
+        // Build >180K tokens (soft ceiling) of irreducible shell_execute calls + one tiny 400-byte read (~100 tokens < 20K).
+        let smallReadCall = ToolCallRecord(
+            providerCallID: "call-small-read",
+            name: "file_read",
+            input: #"{"path":"a.swift"}"#,
+            state: .completed,
+            output: String(repeating: "a", count: 400)
+        )
+        let shellCall = ToolCallRecord(
+            providerCallID: "call-big-shell",
+            name: "shell_execute",
+            input: #"{"command":"xcodebuild test"}"#,
+            state: .completed,
+            output: String(repeating: "x", count: 160_000)
+        )
+        let messages: [ChatMessage] = [
+            ChatMessage(role: .user, content: "Start"),
+            ChatMessage(role: .assistant, content: "", state: .complete, toolCalls: [smallReadCall], resolvedProviderID: UUID()),
+            ChatMessage(role: .assistant, content: "", state: .complete, toolCalls: [shellCall, shellCall, shellCall, shellCall, shellCall], resolvedProviderID: UUID()),
+            ChatMessage(role: .user, content: "Continue"),
+            ChatMessage(role: .assistant, content: "Working", state: .complete, resolvedProviderID: UUID())
+        ]
+        let (_, report) = ContextWorkingSetManager.reduceWorkingSet(
+            messages: messages,
+            systemPrompt: "sys",
+            effectiveInputBudget: 862_210,
+            pinnedReduction: .init()
+        )
+        XCTAssertFalse(report.didReduce)
+        XCTAssertEqual(report.toolResultsReduced, 0)
+    }
+
+    @MainActor
+    func testRuntimeRecoveryStorePrunesTerminalRunsTo50WithFullRollback() throws {
+        let root = self.root()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let logs = DebugLogStore(storageRootURL: root)
+        let store = RuntimeRecoveryStore(storageRootURL: root, logs: logs)
+        let convID = UUID()
+        let ws = root
+        let source = ConversationModelSource.direct(providerID: UUID(), modelID: "m")
+
+        for _ in 0..<52 {
+            let runID = UUID()
+            try store.recordRunStart(conversationID: convID, runID: runID, modelSource: source, workingDirectory: ws)
+            try store.recordRunTerminal(conversationID: convID, runID: runID, status: .completed)
+        }
+        XCTAssertEqual(store.terminalRuns.count, RuntimeRecoveryStore.maximumTerminalRuns)
+
+        let snapshotBeforeFailure = store.terminalRuns
+        let failingRunID = UUID()
+        try store.recordRunStart(conversationID: convID, runID: failingRunID, modelSource: source, workingDirectory: ws)
+        store.onWillPersistSnapshot = { _ in throw NSError(domain: "test", code: 1) }
+        XCTAssertThrowsError(try store.recordRunTerminal(conversationID: convID, runID: failingRunID, status: .completed))
+        XCTAssertEqual(store.terminalRuns, snapshotBeforeFailure)
+    }
 }
 
 private final class ReviewerOptionsCaptureClient: ProviderClient, @unchecked Sendable {

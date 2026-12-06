@@ -70,6 +70,14 @@ enum ContextTokenEstimator {
                 outputBytes = call.output.utf8.count
             }
             bytes += call.name.utf8.count + call.input.utf8.count + outputBytes
+            if let parts = call.resultParts {
+                let imageArtifactCount = parts.reduce(into: 0) { count, part in
+                    if case .artifact(_, _, let mimeType) = part, mimeType.hasPrefix("image/") {
+                        count += 1
+                    }
+                }
+                bytes += imageArtifactCount * standardImageAttachmentByteCount
+            }
         }
         if let echo = message.responsesReasoningEcho {
             // `encryptedContent` is opaque server-side base64 ciphertext whose byte length

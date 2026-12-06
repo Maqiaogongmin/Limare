@@ -44,6 +44,12 @@ struct ToolCallCard: View {
         Self.changeNotice(for: toolCall, appState: appState, window: window)
     }
 
+    private var targetConversationID: UUID? {
+        toolCall.owningRunID.flatMap {
+            appState.conversationRuns.conversationID(forRunID: $0)
+        } ?? window.conversationID
+    }
+
     /// The files a call changed although it did not succeed, from its conversation's undo journal.
     static func changeNotice(for toolCall: ToolCallRecord, appState: AppState, window: WindowSession) -> ToolCallChangeNotice? {
         guard let conversationID = toolCall.owningRunID.flatMap({
@@ -67,6 +73,21 @@ struct ToolCallCard: View {
     private var showsStatus: Bool { presentation.tone != .success }
 
     var body: some View {
+        if toolCall.name == "delegate_task",
+           !isInExecutionFold,
+           case let matched = SubagentTaskPresentation.resolveTasks(
+               for: toolCall,
+               conversationID: targetConversationID,
+               store: appState.subagents.store
+           ),
+           !matched.isEmpty {
+            InlineSubagentTaskCards(tasks: matched)
+        } else {
+            standardBody
+        }
+    }
+
+    private var standardBody: some View {
         VStack(alignment: .leading, spacing: 0) {
             Button {
                 withAnimation(AppMotion.resolved(AppMotion.standard)) {

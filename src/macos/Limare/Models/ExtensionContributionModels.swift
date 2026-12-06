@@ -8,16 +8,6 @@ enum ExtensionKind: String, Sendable, Codable, Equatable, Hashable {
     case hook
 }
 
-struct ExtensionSourceIdentity: Sendable, Codable, Equatable, Hashable {
-    let kind: ExtensionKind
-    let id: String
-
-    init(kind: ExtensionKind, id: String) {
-        self.kind = kind
-        self.id = id
-    }
-}
-
 struct ExtensionSourceVersion: Sendable, Codable, Equatable, Hashable {
     let value: String
 
@@ -285,15 +275,6 @@ extension ExtensionContribution {
 
         // Return deterministically sorted by identifierString
         return seen.values.sorted { $0.identity.identifierString < $1.identity.identifierString }
-    }
-
-    static func projectPrompts(from contributions: [ExtensionContribution]) -> [String] {
-        contributions.compactMap { c in
-            if case .promptFragment(let p) = c.payload {
-                return p
-            }
-            return nil
-        }
     }
 
     static func projectSkillPrompt(from contributions: [ExtensionContribution]) -> String? {

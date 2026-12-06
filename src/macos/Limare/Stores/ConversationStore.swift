@@ -574,6 +574,7 @@ final class ConversationStore {
         guard worktreeOperationInProgress?(id) != true else { return }
         guard let index = conversations.firstIndex(where: { $0.id == id }) else { return }
         runCoordinator?.stop(conversationID: id)
+        runCoordinator?.backgroundShells.stopAll(for: id)
         conversations[index].archivedAt = Date()
         conversations[index].updatedAt = Date()
         try? persistence.saveConversation(conversations[index])
@@ -606,6 +607,7 @@ final class ConversationStore {
         do { try onDelegationRelationshipDeletion?(id) }
         catch { logs.error("Conversation", "Delegation relationship deletion failed: \(error)"); return }
         runCoordinator?.stop(conversationID: id)
+        runCoordinator?.backgroundShells.stopAll(for: id)
         runCoordinator?.discardInteractiveInputs(conversationID: id)
         runCoordinator?.discardRecovery(conversationID: id)
         if let recoveryStore = runCoordinator?.recoveryStore {
@@ -877,7 +879,7 @@ final class ConversationStore {
             .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
             .trimmingCharacters(in: .whitespacesAndNewlines)
         guard !flattened.isEmpty else { return }
-        let source = conversations[index].messages.first(where: { $0.role == .user })?.id
+        let source = conversations[index].messages.first(where: \.isUserPrompt)?.id
         _ = setGeneratedTitleIfStillUntitled(id: id, title: String(flattened.prefix(35)), sourceMessageID: source)
     }
 

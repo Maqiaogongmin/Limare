@@ -29,6 +29,10 @@ final class WindowSession: Identifiable {
     var worktreeDetails: UUID?
     /// Removing worktrees that hold uncommitted work waits on this question.
     var worktreeRemovalPrompt: WorktreeRemovalPrompt?
+    /// Currently inspected subagent task in the Work Surface `Subagents` tab (`nil` shows list).
+    var selectedSubagentTaskID: UUID? = nil
+    /// Bumped when opening a task detail specifically to focus its continue/steer input field.
+    var subagentContinueFocusRequest = 0
     /// The last request a composer acted on. A request made from Settings is acted on when the
     /// chat's composer appears.
     @ObservationIgnored var composerFocusServed = 0
@@ -85,6 +89,7 @@ final class WindowSession: Identifiable {
                 app.voiceOutput.stop()
             }
             app.conversationRuns.resetForConversationBoundary(leaving: leaving)
+            selectedSubagentTaskID = nil
         }
         chat.loadConversation(record)
         if app.focusedWindow === self, app.conversations.activeConversationID != record.id {
@@ -109,19 +114,30 @@ final class WindowSession: Identifiable {
 
     // MARK: - Changes
 
-    /// Binds Changes to the conversation and its effective working directory, the one value the
-    /// shell, the file tools and undo use. Comments belong to the conversation, so this runs on
-    /// every conversation switch, not only when the directory changes.
     func syncChanges() {
         guard let app else { return }
         let root = conversationID.map { app.conversations.effectiveWorkingDirectory(for: $0) }
+        var effectiveReviewWorkspace = root
+        if conversation?.worktree == nil,
+           let root,
+           GitReviewService.enclosingGitEntry(of: root) == nil,
+           GitReviewService.nestedRepositories(in: root).count != 1,
+           let conv = conversation {
+            let siblings = conv.projectID.map { pid in
+                app.conversations.conversations.filter { $0.projectID == pid }
+            } ?? []
+            if let touched = GitReviewService.discoverTouchedRepository(in: conv, siblings: siblings, workspace: root) {
+                effectiveReviewWorkspace = touched
+            }
+        }
         changes.log = { [weak app] line in app?.logs.info("Changes", line) }
-        changes.bind(workspace: root, conversationID: conversationID, refresh: showsChanges,
+        changes.bind(workspace: effectiveReviewWorkspace, conversationID: conversationID, refresh: showsChanges,
                      taskBase: conversation?.worktree?.baseCommit, taskBaseName: conversation?.worktree?.baseName)
         if runSubscription == nil {
             runSubscription = app.conversationRuns.observe { [weak self] event in
                 guard let self, case .runFinished(let conversationID, _, _, _) = event,
                       conversationID == self.conversationID else { return }
+                self.syncChanges()
                 self.refreshChanges(.runFinished)
             }
         }
@@ -190,6 +206,17 @@ final class WindowSession: Identifiable {
             changes.refresh(.opened)
         } else if kind == .files {
             openFilesTree()
+        } else if kind == .subagents {
+            openSubagents()
+        }
+    }
+
+    /// Opens or focuses the Subagents tab in the Right Work Surface, optionally drilling into `taskID`.
+    func openSubagents(taskID: UUID? = nil, focusContinueInput: Bool = false) {
+        selectedSubagentTaskID = taskID
+        workSurface.openSubagents()
+        if focusContinueInput {
+            subagentContinueFocusRequest += 1
         }
     }
 
@@ -305,7 +332,7 @@ final class WindowSession: Identifiable {
         switch tab.kind {
         case .files:
             return filesStore(for: tab)?.previewSource?.displayName ?? tab.kind.defaultTitle
-        case .changes, .voiceTranscript:
+        case .changes, .voiceTranscript, .subagents:
             return tab.title
         case .browser:
             let pageTitle = workSurface.additionalBrowsers[tab.contentID]?.title.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""

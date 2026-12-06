@@ -206,7 +206,7 @@ private struct AppControlDecisionCard: View {
                     .font(AppTypography.interfaceSemibold)
             }
 
-            Text("Allow Limare to CONTROL this App for the current conversation. It can then send keyboard and mouse events to it until the conversation ends.")
+            Text("Allow Limare to send keyboard and mouse events to this app? You can revoke this anytime in Settings → Permissions.")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -231,7 +231,7 @@ private struct AppControlDecisionCard: View {
                 }
                 .accessibilityIdentifier("computerUse.appApproval.blockConversation")
                 Spacer()
-                Button("Allow for this conversation") {
+                Button("Allow") {
                     appState.computerUseAppAuthorization.resolvePendingApproval(id: pending.id, approved: true)
                 }
                 .buttonStyle(.borderedProminent)

@@ -114,7 +114,6 @@ final class ConversationPersistence {
         saveCount += 1
         let fileURL = conversationsDirURL.appendingPathComponent("\(conversation.id.uuidString).json")
         let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         encoder.dateEncodingStrategy = .iso8601
         let data = try encoder.encode(conversation)
         try data.write(to: fileURL, options: .atomic)

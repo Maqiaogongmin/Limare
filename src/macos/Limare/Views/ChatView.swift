@@ -141,6 +141,10 @@ struct ChatView: View {
     @ViewBuilder
     private var toolbarButtons: some View {
         if !window.workSurface.isPresented {
+            if let conversationID = window.conversationID {
+                SubagentTitlebarPill(conversationID: conversationID)
+            }
+
             Button {
                 window.workSurface.togglePresented()
             } label: {
@@ -162,10 +166,6 @@ struct ChatView: View {
         return GeometryReader { proxy in
             let isCompact = proxy.size.width < AppLayout.emptyStateCompactWidth
             VStack(spacing: 0) {
-                if let conversationID = window.conversationID {
-                    NativeDelegationTaskView(conversationID: conversationID)
-                }
-
                 if appState.providers.selectedProvider == nil {
                     ChatStatusCallout()
                 }
@@ -209,11 +209,7 @@ struct ChatView: View {
 
                 ConversationApprovalArea(questionMaximumHeight: proxy.size.height * 0.6)
 
-                if let child = window.conversation, child.isNativeDelegationChild {
-                    NativeChildInteractionView(conversationID: child.id)
-                } else {
-                    ComposerView(isEmptyState: isEmpty, isCompact: isCompact)
-                }
+                ComposerView(isEmptyState: isEmpty, isCompact: isCompact)
 
                 if isEmpty {
                     Spacer(minLength: AppSpacing.large)

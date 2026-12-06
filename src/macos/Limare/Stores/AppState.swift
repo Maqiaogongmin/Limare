@@ -114,7 +114,11 @@ final class AppState {
                 .appendingPathComponent(LimareStorage.bundleIdentifier, isDirectory: true))
                 .appendingPathComponent(ComputerUseActivationStore.preferenceFileName)
         )
-        let computerUseAppAuthorization = ComputerUseAppAuthorizationStore(logs: logs)
+        let computerUseDefaults: UserDefaults? = (storageRootURL == nil && LimareStorage.isLimareApp) ? .standard : nil
+        let computerUseAppAuthorization = ComputerUseAppAuthorizationStore(logs: logs, defaults: computerUseDefaults)
+        computerUseAppAuthorization.isFullAccess = { [weak permissions] in
+            permissions?.mode == .fullAccess
+        }
         permissions.onModeChanged = { [weak computerUseActivation, weak computerUseAppAuthorization] newMode in
             computerUseActivation?.onPermissionModeChanged(newMode: newMode)
             computerUseAppAuthorization?.onPermissionModeChanged(newMode: newMode)
@@ -135,7 +139,6 @@ final class AppState {
             logs: logs
         )
         permissions.setAutoReviewer(autoReviewer)
-        let skills = SkillStore(logs: logs, workspaceURL: workspace.url)
         let mcp = MCPStore(logs: logs, storageRootURL: storageRootURL, workspaceURLProvider: { [weak workspace] in workspace?.url })
         let memory = MemoryStore(
             storageRootURL: storageRootURL?.appendingPathComponent(
@@ -206,6 +209,13 @@ final class AppState {
             },
             hasRetainedDrafts: { [weak draftArchive] id in draftArchive?.hasDrafts(for: id) == true }
         )
+        conversations.defaultWorkspaceConfiguration = { [weak workspace] in
+            workspace?.configuration
+        }
+        let skills = SkillStore(
+            logs: logs,
+            workspaceURL: Self.effectiveSkillWorkspaceURL(conversations: conversations, workspace: workspace)
+        )
 
         let subModelResolver = SubModelResolver(modelGroups: modelGroups, providers: providers)
 
@@ -237,11 +247,6 @@ final class AppState {
         self.accessibilityPermission = accessibilityPermission
         self.computerUseActivation = computerUseActivation
         self.computerUseAppAuthorization = computerUseAppAuthorization
-
-        conversations.defaultWorkspaceConfiguration = { [weak workspace] in
-            workspace?.configuration
-        }
-
 
         let toolExecutor = ToolExecutor(
             workspace: workspace,
@@ -288,13 +293,8 @@ final class AppState {
             }
         }
         toolExecutor.setComputerUseV2Engine(computerUseV2Engine)
-        toolExecutor.setComputerUseRoute(.v2Production)
-        if ProcessInfo.processInfo.environment["LIMARE_CU2_DOGFOOD"] == "1" {
-            toolExecutor.setComputerUseRoute(.v2Dogfood)
-        }
-        skills.computerUseAvailabilityProvider = { [weak computerUseActivation, weak toolExecutor] in
-            guard let toolExecutor else { return false }
-            return toolExecutor.computerUseV2Engine != nil && (toolExecutor.computerUseRoute == .v2Production || toolExecutor.computerUseRoute == .v2Dogfood || computerUseActivation?.isActivated == true)
+        skills.computerUseAvailabilityProvider = { [weak toolExecutor] in
+            toolExecutor?.computerUseV2Engine != nil
         }
         toolExecutor.setConversationContext(
             activeConversationID: { [weak conversations] in
@@ -454,7 +454,6 @@ final class AppState {
         self.speechServices = speechServices
 
         let voiceInputResolver = VoiceInputResolver(
-            modelGroups: modelGroups,
             providers: providers,
             speechServices: speechServices,
             logs: logs
@@ -467,7 +466,6 @@ final class AppState {
         self.voiceInput = voiceInput
 
         let voiceOutputResolver = VoiceOutputResolver(
-            modelGroups: modelGroups,
             providers: providers,
             speechServices: speechServices,
             logs: logs
@@ -762,14 +760,18 @@ final class AppState {
     func workSurfaceTitle(for tab: WorkSurfaceTab) -> String { focusedWindow.workSurfaceTitle(for: tab) }
     func workSurfaceSystemImage(for tab: WorkSurfaceTab) -> String { focusedWindow.workSurfaceSystemImage(for: tab) }
 
+    private static func effectiveSkillWorkspaceURL(conversations: ConversationStore, workspace: WorkspaceStore) -> URL? {
+        let effectiveRoot = conversations.activeConversationID.map { conversations.effectiveWorkingDirectory(for: $0) }
+        return effectiveRoot ?? workspace.url
+    }
+
     /// Points each window's Files, and the skills, at the effective working directory of the
     /// conversation shown (for skills: the selected one).
     func syncEffectiveWorkspace() {
         for window in windows.isEmpty ? [primaryWindow] : windows {
             window.syncFilesRoot()
         }
-        let effectiveRoot = conversations.activeConversationID.map { conversations.effectiveWorkingDirectory(for: $0) }
-        skills.setWorkspaceURL(effectiveRoot ?? workspace.url)
+        skills.setWorkspaceURL(Self.effectiveSkillWorkspaceURL(conversations: conversations, workspace: workspace))
     }
 
     /// Deletes conversations. A worktree of theirs is removed first; when one holds work that

@@ -1,28 +1,65 @@
 @preconcurrency import Foundation
 import Darwin
 
+final class ShellBackgroundHandle: @unchecked Sendable {
+    let pid: Int32
+    private let execution: ShellExecution
+
+    fileprivate init(pid: Int32, execution: ShellExecution) {
+        self.pid = pid
+        self.execution = execution
+    }
+
+    func stop() {
+        execution.cancel()
+    }
+}
+
 struct ShellRunner: Sendable {
     func stream(_ request: ShellExecutionRequest, onTerminationObserved: (@Sendable (ShellExecutionResult) -> Void)? = nil) -> AsyncThrowingStream<ShellStreamEvent, Error> {
         AsyncThrowingStream { continuation in
-            let execution = ShellExecution(request: request, continuation: continuation, onTerminationObserved: onTerminationObserved)
+            let execution = ShellExecution(
+                request: request,
+                onEvent: { event in continuation.yield(event) },
+                onFinishStream: { continuation.finish() },
+                onTerminationObserved: onTerminationObserved
+            )
             continuation.onTermination = { @Sendable reason in
                 if case .cancelled = reason {
                     execution.cancel()
                 }
             }
             do {
-                try execution.start()
+                _ = try execution.start()
             } catch {
                 continuation.finish(throwing: error)
             }
         }
+    }
+
+    /// Launches a process detached from any caller `Task` stream cancellation, returning a control
+    /// handle immediately after `process.run()` succeeds.
+    func launchBackground(
+        _ request: ShellExecutionRequest,
+        onEvent: @escaping @Sendable (ShellStreamEvent) -> Void,
+        onTerminationObserved: (@Sendable (ShellExecutionResult) -> Void)? = nil
+    ) throws -> ShellBackgroundHandle {
+        let execution = ShellExecution(
+            request: request,
+            onEvent: onEvent,
+            onFinishStream: nil,
+            onTerminationObserved: onTerminationObserved
+        )
+        let pid = try execution.start()
+        return ShellBackgroundHandle(pid: pid, execution: execution)
     }
 }
 
 private final class ShellExecution: @unchecked Sendable {
     private let onTerminationObserved: (@Sendable (ShellExecutionResult) -> Void)?
     private let request: ShellExecutionRequest
-    private let continuation: AsyncThrowingStream<ShellStreamEvent, Error>.Continuation
+    private let onEvent: @Sendable (ShellStreamEvent) -> Void
+    private let onFinishStream: (@Sendable () -> Void)?
     private let lock = NSLock()
     private let process = Process()
     private let stdoutPipe = Pipe()
@@ -48,15 +85,18 @@ private final class ShellExecution: @unchecked Sendable {
 
     init(
         request: ShellExecutionRequest,
-        continuation: AsyncThrowingStream<ShellStreamEvent, Error>.Continuation,
+        onEvent: @escaping @Sendable (ShellStreamEvent) -> Void,
+        onFinishStream: (@Sendable () -> Void)?,
         onTerminationObserved: (@Sendable (ShellExecutionResult) -> Void)?
     ) {
         self.onTerminationObserved = onTerminationObserved
         self.request = request
-        self.continuation = continuation
+        self.onEvent = onEvent
+        self.onFinishStream = onFinishStream
     }
 
-    func start() throws {
+    @discardableResult
+    func start() throws -> pid_t {
         lock.lock()
         if cancelled {
             didFinish = true
@@ -145,7 +185,7 @@ private final class ShellExecution: @unchecked Sendable {
 
         if shouldStop {
             stopProcess(cancelled: false, timedOut: false)
-            return
+            return pid
         }
 
         if request.timeoutSeconds > 0 {
@@ -153,6 +193,7 @@ private final class ShellExecution: @unchecked Sendable {
                 self?.timeout()
             }
         }
+        return pid
     }
 
     func cancel() {
@@ -232,7 +273,7 @@ private final class ShellExecution: @unchecked Sendable {
             let event = makeOutputEvent(stream: stream, text: finalText)
             let result = makeResultIfReady()
             lock.unlock()
-            if let event { continuation.yield(event) }
+            if let event { onEvent(event) }
             finishIfReady(result)
             return
         }
@@ -249,7 +290,7 @@ private final class ShellExecution: @unchecked Sendable {
         }
         let event = makeOutputEvent(stream: stream, text: text)
         lock.unlock()
-        if let event { continuation.yield(event) }
+        if let event { onEvent(event) }
     }
 
     private func markProcessEnded() {
@@ -343,8 +384,8 @@ private final class ShellExecution: @unchecked Sendable {
         stdoutPipe.fileHandleForReading.readabilityHandler = nil
         stderrPipe.fileHandleForReading.readabilityHandler = nil
         onTerminationObserved?(result)
-        continuation.yield(.finished(result))
-        continuation.finish()
+        onEvent(.finished(result))
+        onFinishStream?()
     }
 }
 

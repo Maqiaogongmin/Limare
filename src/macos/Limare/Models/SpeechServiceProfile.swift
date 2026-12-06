@@ -27,22 +27,6 @@ public enum SpeechAuthScheme: Equatable, Hashable, Sendable {
             return nil
         }
     }
-
-    public var displayName: String {
-        switch self {
-        case .bearer:
-            return String(localized: "Bearer Token (Authorization: Bearer)")
-        case .token:
-            return String(localized: "Token Header (Authorization: Token)")
-        case .header(let name):
-            let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-            return trimmed.isEmpty
-                ? String(localized: "Custom Header")
-                : String(localized: "Header (\(trimmed))")
-        case .none:
-            return String(localized: "No Authentication")
-        }
-    }
 }
 
 extension SpeechAuthScheme: Codable {
@@ -545,25 +529,6 @@ public struct DeclarativeCatalogQuerySpec: Codable, Equatable, Hashable, Sendabl
         self.scopes = scopes
     }
 
-    /// Backwards-compatible convenience initializer matching legacy `DeclarativeVoiceListSpec`.
-    public init(
-        pathTemplate: String,
-        itemsPath: String,
-        idField: String = "id",
-        nameField: String = "name",
-        categoryField: String? = nil
-    ) {
-        let trimmed = itemsPath.trimmingCharacters(in: .whitespacesAndNewlines)
-        self.init(
-            method: .get,
-            pathTemplate: pathTemplate,
-            itemsPaths: trimmed.isEmpty ? [] : [trimmed],
-            idField: idField,
-            nameField: nameField,
-            categoryField: categoryField
-        )
-    }
-
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         method = try c.decodeIfPresent(DeclarativeHTTPMethod.self, forKey: .method) ?? .get
@@ -616,9 +581,48 @@ public struct DeclarativeCatalogQuerySpec: Codable, Equatable, Hashable, Sendabl
             try c.encode(scopes, forKey: .scopes)
         }
     }
-}
 
-public typealias DeclarativeVoiceListSpec = DeclarativeCatalogQuerySpec
+    /// Backfills missing optional discovery fields from `preset` when targeting the same endpoint.
+    public func backfillingMissingFields(from preset: DeclarativeCatalogQuerySpec) -> DeclarativeCatalogQuerySpec {
+        guard method == preset.method,
+              pathTemplate == preset.pathTemplate else {
+            return self
+        }
+        var merged = self
+        if merged.bodyTemplate == nil {
+            merged.bodyTemplate = preset.bodyTemplate
+        }
+        if merged.idStripPrefix == nil {
+            merged.idStripPrefix = preset.idStripPrefix
+        }
+        if merged.categoryField == nil {
+            merged.categoryField = preset.categoryField
+        }
+        if merged.languagesField == nil {
+            merged.languagesField = preset.languagesField
+        }
+        if merged.descriptionField == nil {
+            merged.descriptionField = preset.descriptionField
+        }
+        if merged.previewURLField == nil, let presetPreview = preset.previewURLField {
+            merged.previewURLField = presetPreview
+            merged.previewRequiresAuth = preset.previewRequiresAuth
+        }
+        if merged.filter == nil {
+            merged.filter = preset.filter
+        }
+        if merged.pagination == nil {
+            merged.pagination = preset.pagination
+        }
+        if merged.scopes.isEmpty && !preset.scopes.isEmpty {
+            merged.scopes = preset.scopes
+        }
+        if merged.extraHeaders.isEmpty && !preset.extraHeaders.isEmpty {
+            merged.extraHeaders = preset.extraHeaders
+        }
+        return merged
+    }
+}
 
 public struct DeclarativeJSONErrorCheck: Codable, Equatable, Hashable, Sendable {
     public var codePath: String
@@ -1244,44 +1248,53 @@ public struct SpeechServiceProfile: Identifiable, Codable, Equatable, Hashable, 
     }
 
     public static func customDraft(existingProviderID: UUID? = nil) -> SpeechServiceProfile {
-        SpeechServiceProfile(
+        let base = SpeechServicePresetCatalog.preset(id: "openai-compatible")
+        let fallbackASR = DeclarativeASRSpec(
+            pathTemplate: "/v1/audio/transcriptions",
+            requestFormat: .multipartFormData(
+                fileField: "file",
+                audioContentType: "audio/wav",
+                filename: "voice.wav",
+                modelField: "model",
+                languageField: "language",
+                languageFormat: .iso639_1,
+                extraFields: ["response_format": "json"]
+            ),
+            responseFormat: .jsonPath("text"),
+            defaultModel: "whisper-1",
+            suggestedModels: ["whisper-1"]
+        )
+        let fallbackTTS = DeclarativeTTSSpec(
+            pathTemplate: "/v1/audio/speech",
+            extraHeaders: ["Accept": "audio/mpeg"],
+            requestFormat: .jsonTemplate(
+                bodyTemplate: "{\"model\":\"{{model}}\",\"input\":\"{{text}}\",\"voice\":\"{{voice}}\",\"response_format\":\"mp3\"}"
+            ),
+            responseFormat: .rawAudioBytes(pcmSampleRate: nil),
+            maxChunkCharacters: VoiceOutputDefaults.maxChunkCharacters,
+            defaultModel: "tts-1",
+            suggestedModels: ["tts-1"],
+            defaultVoice: VoiceOutputDefaults.cloudVoice,
+            suggestedVoices: [SpeechVoiceOption(id: VoiceOutputDefaults.cloudVoice, label: "Alloy")]
+        )
+        let asrSpec = base?.asr ?? fallbackASR
+        let ttsSpec = base?.tts ?? fallbackTTS
+        let defaultASRModel = asrSpec.defaultModel.isEmpty ? "whisper-1" : asrSpec.defaultModel
+        let defaultTTSModel = ttsSpec.defaultModel.isEmpty ? "tts-1" : ttsSpec.defaultModel
+        let defaultVoice = ttsSpec.defaultVoice.isEmpty ? VoiceOutputDefaults.cloudVoice : ttsSpec.defaultVoice
+
+        return SpeechServiceProfile(
             id: UUID(),
             name: String(localized: "Custom Speech Service"),
             presetID: nil,
             baseURL: "",
             authScheme: .bearer,
             credentialSource: existingProviderID.map { .existingProvider($0) } ?? .customAPIKey,
-            asr: DeclarativeASRSpec(
-                pathTemplate: "/v1/audio/transcriptions",
-                requestFormat: .multipartFormData(
-                    fileField: "file",
-                    audioContentType: "audio/wav",
-                    filename: "voice.wav",
-                    modelField: "model",
-                    languageField: "language",
-                    languageFormat: .iso639_1,
-                    extraFields: ["response_format": "json"]
-                ),
-                responseFormat: .jsonPath("text"),
-                defaultModel: "whisper-1",
-                suggestedModels: ["whisper-1"]
-            ),
-            tts: DeclarativeTTSSpec(
-                pathTemplate: "/v1/audio/speech",
-                extraHeaders: ["Accept": "audio/mpeg"],
-                requestFormat: .jsonTemplate(
-                    bodyTemplate: "{\"model\":\"{{model}}\",\"input\":\"{{text}}\",\"voice\":\"{{voice}}\",\"response_format\":\"mp3\"}"
-                ),
-                responseFormat: .rawAudioBytes(pcmSampleRate: nil),
-                maxChunkCharacters: VoiceOutputDefaults.maxChunkCharacters,
-                defaultModel: "tts-1",
-                suggestedModels: ["tts-1"],
-                defaultVoice: "alloy",
-                suggestedVoices: [SpeechVoiceOption(id: "alloy", label: "Alloy")]
-            ),
-            selectedASRModel: "whisper-1",
-            selectedTTSModel: "tts-1",
-            selectedVoice: "alloy",
+            asr: asrSpec,
+            tts: ttsSpec,
+            selectedASRModel: defaultASRModel,
+            selectedTTSModel: defaultTTSModel,
+            selectedVoice: defaultVoice,
             language: .system,
             hasStoredAPIKey: false
         )
@@ -1342,6 +1355,7 @@ public enum SpeechServiceProfileError: LocalizedError, Equatable, Sendable {
     case invalidSpecJSON(String)
     case authHeaderNameRequired
     case authSchemeRequiresCredentials
+    case catalogFetchFailed(String)
 
     public var errorDescription: String? {
         switch self {
@@ -1352,7 +1366,7 @@ public enum SpeechServiceProfileError: LocalizedError, Equatable, Sendable {
         case .capabilityRequired:
             return String(localized: "Configure at least one capability (Live, ASR, or TTS).")
         case .endpointRequired:
-            return String(localized: "Enter a valid base URL (e.g. https://api.elevenlabs.io).")
+            return String(localized: "Enter a valid base URL (e.g. https://api.example.com).")
         case .invalidPathTemplate(let reason):
             return String(localized: "Invalid endpoint path template: \(reason)")
         case .keyPlaceholderNotAllowedInURL:
@@ -1373,6 +1387,8 @@ public enum SpeechServiceProfileError: LocalizedError, Equatable, Sendable {
             return String(localized: "Header name is required for Custom Header authentication.")
         case .authSchemeRequiresCredentials:
             return String(localized: "The selected Authentication scheme requires credentials. Set Credentials to Custom API Key / Existing Provider or change Auth Scheme to None.")
+        case .catalogFetchFailed(let reason):
+            return String(localized: "Failed to fetch catalog: \(reason)")
         }
     }
 }

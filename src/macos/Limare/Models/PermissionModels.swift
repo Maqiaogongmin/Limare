@@ -156,11 +156,13 @@ public struct PermissionReviewContext: Sendable {
     public let provider: ProviderConfiguration
     public let apiKey: String
     public let modelID: String
+    public let conversationID: UUID?
 
-    public init(provider: ProviderConfiguration, apiKey: String, modelID: String) {
+    public init(provider: ProviderConfiguration, apiKey: String, modelID: String, conversationID: UUID? = nil) {
         self.provider = provider
         self.apiKey = apiKey
         self.modelID = modelID
+        self.conversationID = conversationID
     }
 }
 

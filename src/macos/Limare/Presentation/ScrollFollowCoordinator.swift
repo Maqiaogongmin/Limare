@@ -84,7 +84,7 @@ public final class ScrollFollowCoordinator {
     }
 
     func shouldScrollOnMessageUpdate(messages: [ChatMessage]) -> Bool {
-        let latestUserMessage = messages.last(where: { $0.role == .user })
+        let latestUserMessage = messages.last(where: \.isUserPrompt)
         let latestUserMessageID = latestUserMessage?.id
 
         if let latestUserMessageID, latestUserMessageID != lastObservedUserMessageID {

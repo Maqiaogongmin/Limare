@@ -16,7 +16,7 @@ enum RuntimeModelUseError: LocalizedError, Equatable {
         case .unavailable: "Model is not available to the Agent runtime."
         case .unsupported: "This runtime model is not configured for text input and output."
         case .emptyPrompt: "A non-empty prompt is required."
-        case .promptTooLarge: "Delegated prompt exceeds the 50000 character limit."
+        case .promptTooLarge: "Delegated prompt exceeds the \(RuntimeModelUseService.maxPromptCharacters) character limit."
         case .systemPromptTooLarge: "Delegated system prompt exceeds the 8000 character limit."
         case .invalidMaxTokens: "max_tokens must be greater than zero."
         case .missingCredential(let message): "Provider credential unavailable: \(message)"
@@ -61,7 +61,7 @@ final class RuntimeModelUseService {
 
     static let defaultMaxTokens = 2_048
     static let hardMaxTokens = 8_192
-    static let maxPromptCharacters = 50_000
+    nonisolated static let maxPromptCharacters = 50_000
     static let maxSystemPromptCharacters = 8_000
     static let retryDelaysNanoseconds: [UInt64] = [500_000_000, 1_000_000_000]
 
@@ -109,7 +109,8 @@ final class RuntimeModelUseService {
         systemPrompt: String?,
         maxTokens: Int?,
         artifactParts: [ChatContentPart] = [],
-        artifactResolver: (@Sendable (UUID) throws -> (data: Data, mimeType: String))? = nil
+        artifactResolver: (@Sendable (UUID) throws -> (data: Data, mimeType: String))? = nil,
+        conversationID: UUID? = nil
     ) throws -> RuntimeModelRequestPlan {
         var messages: [ChatRequestMessage] = []
         if let system = systemPrompt?.trimmingCharacters(in: .whitespacesAndNewlines), !system.isEmpty {
@@ -132,7 +133,7 @@ final class RuntimeModelUseService {
         return RuntimeModelRequestPlan(
             messages: messages,
             tools: [],
-            options: ChatInferenceOptions(thinkingLevel: .off, maxOutputTokens: bound, model: entry.model, usageKind: .modelTool),
+            options: ChatInferenceOptions(thinkingLevel: .off, maxOutputTokens: bound, model: entry.model, usageKind: .modelTool, conversationID: conversationID),
             artifactResolver: artifactResolver
         )
     }
@@ -144,6 +145,7 @@ final class RuntimeModelUseService {
         maxTokens: Int?,
         artifactParts: [ChatContentPart] = [],
         artifactResolver: (@Sendable (UUID) throws -> (data: Data, mimeType: String))? = nil,
+        conversationID: UUID? = nil,
         requestAdmission: (@MainActor (UUID, String) async throws -> Void)? = nil,
         requestReturned: (@MainActor () throws -> Void)? = nil
     ) async throws -> RuntimeModelUseResult {
@@ -154,7 +156,8 @@ final class RuntimeModelUseService {
             systemPrompt: systemPrompt,
             maxTokens: maxTokens,
             artifactParts: artifactParts,
-            artifactResolver: artifactResolver
+            artifactResolver: artifactResolver,
+            conversationID: conversationID
         )
         let apiKey: String
         do { apiKey = try credential(entry.provider.id) }
