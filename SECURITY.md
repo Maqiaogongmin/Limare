@@ -1,8 +1,7 @@
 # Security
 
 Please report vulnerabilities or suspected credential exposure privately to
-**mail@limare.app**. This address accepts incoming mail; replies from the role
-address are currently unavailable. Do not rely on a response deadline.
+**mail@limare.app**. 
 
 Include the affected Limare version, a description, impact, and minimal
 reproduction steps. Remove API keys, tokens, personal information, and private
