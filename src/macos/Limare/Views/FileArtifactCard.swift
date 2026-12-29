@@ -51,7 +51,8 @@ public struct FileArtifactCard: View {
         self.filename = filename
         self.target = target
         let ext = (filename as NSString).pathExtension.lowercased()
-        let kind = FilePreviewClassifier.classify(url: URL(fileURLWithPath: filename))
+        let fileURL = URL(fileURLWithPath: filename)
+        let kind = FilePreviewClassifier.classify(url: fileURL)
 
         let typeName: String
         switch kind {
@@ -80,22 +81,7 @@ public struct FileArtifactCard: View {
             self.subtitle = typeName
         }
 
-        switch kind {
-        case .markdown:
-            self.iconSystemName = "doc.text"
-        case .code:
-            self.iconSystemName = "chevron.left.forwardslash.chevron.right"
-        case .text:
-            self.iconSystemName = "doc.text"
-        case .html:
-            self.iconSystemName = "globe"
-        case .image:
-            self.iconSystemName = "photo"
-        case .pdf:
-            self.iconSystemName = "doc.richtext"
-        case .unsupported:
-            self.iconSystemName = "doc"
-        }
+        self.iconSystemName = FilePreviewClassifier.sfSymbol(for: fileURL, kind: kind)
     }
 
     public var body: some View {

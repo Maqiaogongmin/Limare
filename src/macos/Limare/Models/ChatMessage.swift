@@ -475,11 +475,13 @@ struct ChatToolDefinition: Encodable, Sendable {
     struct Property: Encodable, Sendable {
         let type: String
         let description: String
+        var items: ValueSchema? = nil
         var additionalProperties: ValueSchema? = nil
 
-        init(type: String, description: String, additionalProperties: ValueSchema? = nil) {
+        init(type: String, description: String, items: ValueSchema? = nil, additionalProperties: ValueSchema? = nil) {
             self.type = type
             self.description = description
+            self.items = items
             self.additionalProperties = additionalProperties
         }
     }
@@ -511,7 +513,7 @@ enum HarnessToolDefinitions {
             "prompt": .init(type: "string", description: "Explicit prompt text; required for run, generate_image, generate_video, and generate_audio."),
             "system_prompt": .init(type: "string", description: "Optional explicit system prompt for the isolated request (run only)."),
             "max_tokens": .init(type: "number", description: "Optional positive output limit (run only); defaults to 2048 and is capped at 8192 and the model limit."),
-            "artifact_ids": .init(type: "array", description: "Optional array of UUID strings for input artifacts to attach (run only)."),
+            "artifact_ids": .init(type: "array", description: "Optional array of UUID strings for input artifacts to attach (run only).", items: .init(type: "string")),
             "size": .init(type: "string", description: "Optional image size or aspect ratio string for generate_image (e.g. 1024x1024 or 16:9)."),
             "quality": .init(type: "string", description: "Optional image quality string for generate_image (e.g. standard, hd)."),
             "aspect_ratio": .init(type: "string", description: "Optional video aspect ratio for generate_video (e.g. 16:9, 9:16)."),
@@ -553,7 +555,7 @@ enum HarnessToolDefinitions {
             "regex": .init(type: "boolean", description: "Whether to treat query as a regular expression. Defaults to true; pass false for literal matching."),
             "max_results": .init(type: "number", description: "Maximum search matches to return (1-100, defaults to 100)."),
             "glob": .init(type: "string", description: "Optional glob pattern to filter files (e.g. '*.swift', 'Sources/**/*.swift')."),
-            "context_lines": .init(type: "number", description: "Optional number of context lines before and after each match in 'content' mode (0-5, defaults to 0)."),
+            "context_lines": .init(type: "number", description: "Optional number of context lines before and after each match in 'content' mode (0-\(ResearchFileService.maxAllowedContextLines), defaults to 0)."),
         ],
         required: ["query"]
     )
@@ -561,8 +563,8 @@ enum HarnessToolDefinitions {
     static let delegationResultDefinition: ChatToolDefinition = definition(
         name: "delegation_result", description: "Report your result to the parent agent. Call it once when you are done (or when told your limit is reached), then stop.",
         properties: ["summary": .init(type: "string", description: "Your findings or what you changed, with file paths and evidence."),
-            "changed_files": .init(type: "array", description: "Files you changed, if any."),
-            "blockers": .init(type: "array", description: "What is unfinished, unverified or blocked."),
+            "changed_files": .init(type: "array", description: "Files you changed, if any.", items: .init(type: "string")),
+            "blockers": .init(type: "array", description: "What is unfinished, unverified or blocked.", items: .init(type: "string")),
             "partial": .init(type: "boolean", description: "True if the task is not fully done.")], required: ["summary"])
 
     private static let delegateTaskSchema: [String: AnyCodable] = {
@@ -605,7 +607,7 @@ enum HarnessToolDefinitions {
         var tasks = properties["tasks"]!.dictionaryValue!
         var item = tasks["items"]!.dictionaryValue!
         var fields = item["properties"]!.dictionaryValue!
-        fields["role"] = AnyCodable.from(json: ["type": "string", "enum": ["coding", "research"], "description": "research (default): investigates with file read/list/search, read_image and shell_execute (git log, grep, builds, tests), and the browser when allow_web is true; it has no file_write or file_edit and is told not to change files, though its shell is not technically read-only. coding: makes and verifies changes using the available tools. Neither role can delegate, use computer_use, ask the user, or manage schedules."])
+        fields["role"] = AnyCodable.from(json: ["type": "string", "enum": ["coding", "research"], "description": "research (default): investigates with file read/list/search, read_image and shell_execute (git log, grep, builds, tests), and the browser when allow_web is true; it has no file_write or file_edit and is told not to change files, though its shell is not technically read-only. coding: makes and verifies changes using the available tools. Neither role can delegate, ask the user, or manage schedules."])
         item["properties"] = AnyCodable(fields)
         tasks["items"] = AnyCodable(item)
         tasks["description"] = AnyCodable("1–3 subagent tasks, run in parallel.")
@@ -708,9 +710,9 @@ enum HarnessToolDefinitions {
     static let workspaceTools: [ChatToolDefinition] = [
         definition(
             name: "shell_execute",
-            description: "Run a shell command on this Mac. Relative paths resolve from the working directory / Project folder. It starts in that folder: do not `cd` into it — use relative or absolute paths, or `cwd` for another folder. Read, list and search files with file_read, file_list and file_search, not cat, head, tail, sed, ls, find or grep. Outside Full access it runs in a sandbox: it reads files, uses the network and can serve on local ports, but writes only to the working directory and temp, and cannot open apps or URLs (`open`) or use AppleScript. A command that needs more (fails with \"Operation not permitted\", or opens something for the user) sets sandbox_permissions to \"require_escalated\" with a justification, which asks for approval and then runs it outside the sandbox. For long-running builds, tests, or servers: raise timeout_seconds (up to 3600) to wait synchronously, or set run_in_background: true (see parameter rules) — never poll with sleep or repeated tail.",
+            description: "Run a shell command on this Mac. Relative paths resolve from the working directory / Project folder. It starts in that folder: do not `cd` into it — use relative or absolute paths, or `cwd` for another folder. Read, list and search files with file_read, file_list and file_search, not cat, head, tail, sed, ls, find or grep. Outside Full access it runs sandboxed; pass sandbox_permissions: \"require_escalated\" with justification when host/GUI access is required. For long builds/tests/servers, raise timeout_seconds (max 3600) or set run_in_background: true — never poll with sleep.",
             properties: [
-                "command": .init(type: "string", description: "The exact zsh command to run. Do not use for workspace file search/reading (use file_search/file_read) or sleep-polling background tasks. Run builds and tests directly. Do not pipe their output to filters or append commands such as echo, grep, or tail that replace the build's exit status. Limare captures and bounds output automatically, and background tasks retain managed logs and support shell_task(wait/tail) for exit status and output."),
+                "command": .init(type: "string", description: "The exact zsh command to run. Run builds and tests directly without piping through filters (echo/grep/tail) that mask exit codes; Limare bounds output and logs automatically."),
                 "description": .init(type: "string", description: "Optional. What this command does in 5–10 words, in the language the user writes in (e.g. \"查看工作区状态\", \"Run the unit tests\"). The transcript shows it in place of the command; approvals always show the command itself."),
                 "cwd": .init(type: "string", description: "Optional absolute or relative working directory."),
                 "environment": .init(
@@ -718,8 +720,8 @@ enum HarnessToolDefinitions {
                     description: "Optional environment variables to overlay for this process.",
                     additionalProperties: .init(type: "string")
                 ),
-                "timeout_seconds": .init(type: "number", description: "Optional timeout in seconds; defaults to 120, max 3600. If you have no parallel work, raise timeout_seconds to wait synchronously, or set run_in_background: true and wait with shell_task(action: \"wait\") (or end your reply for the automatic completion notice)."),
-                "run_in_background": .init(type: "boolean", description: "Optional. Set true for long builds, tests, or dev servers. Finishes synchronously if it exits within 3 seconds; otherwise returns a task_id, captures managed logs automatically, and wakes this conversation on exit. Continue other work if you have any, wait with shell_task(action: \"wait\"), or end your reply — never poll with sleep or repeated tail."),
+                "timeout_seconds": .init(type: "number", description: "Optional timeout in seconds (default 120, max 3600) when waiting synchronously."),
+                "run_in_background": .init(type: "boolean", description: "Optional. Set true for long builds, tests, or servers: exits synchronously if finished within 3s, otherwise returns task_id, records managed logs, and notifies on exit (inspect or wait with shell_task)."),
                 "sandbox_permissions": .init(
                     type: "string",
                     description: "\"use_default\" (default) or \"require_escalated\" to run outside the sandbox once approved. Not needed in Full access."
@@ -743,7 +745,7 @@ enum HarnessToolDefinitions {
         ),
         ChatToolDefinition(function: .init(
             name: "file_edit",
-            description: "Edit an existing UTF-8 file on this Mac by replacing exact text occurrences. First read the file with file_read in this conversation; read it again if it has changed. For a single change, pass old_text and new_text (set replace_all to true to replace every occurrence). For multiple changes to the same file, batch all of them in one call via edits so they apply atomically in a single turn.",
+            description: "Edit an existing UTF-8 file on this Mac by replacing exact text occurrences. First read the file with file_read in this conversation; read it again if it has changed. For a single change, pass old_text and new_text (set replace_all to true to replace every occurrence). For multiple changes to the same file, batch all of them in one call via edits so they apply atomically in a single turn. When copying text from file_read output, strip the leading line number and tab prefix from both old_text and new_text.",
             rawParameters: AnyCodable.from(json: [
                 "type": "object",
                 "properties": [
@@ -846,7 +848,7 @@ enum HarnessToolDefinitions {
 
     static let fileReadDefinition = definition(
         name: "file_read",
-        description: "Read bounded UTF-8 text from a local file, limare:// attachment, or conversation artifact URI (limare://artifacts/<UUID>). A local image file (PNG, JPEG, HEIC…) is returned as the image itself; other binary attachments return metadata only. Without limit, returns up to 24 KiB with a continuation offset; pass offset and limit to read targeted ranges (up to 64 KiB) or continue reading. Do not re-read a file you just wrote or edited to verify — file_write and file_edit fail with an error if the change did not apply.",
+        description: "Read bounded UTF-8 text from a local file, limare:// attachment, or conversation artifact URI (limare://artifacts/<UUID>). A local image file (PNG, JPEG, HEIC…) is returned as the image itself; other binary attachments return metadata only. Without limit, returns up to 24 KiB with a continuation offset; pass offset and limit to read targeted ranges (up to 64 KiB) or continue reading. Do not re-read a file you just wrote or edited to verify — file_write and file_edit fail with an error if the change did not apply. Local text files are returned with 1-based line numbers (line number + tab); attachments and artifacts return raw text.",
         properties: [
             "path": .init(type: "string", description: "Absolute path, relative path, limare://attachments/<filename>, or limare://artifacts/<UUID>."),
             "offset": .init(type: "number", description: "Optional. 1-based line to start reading at."),
@@ -871,13 +873,6 @@ enum HarnessToolDefinitions {
         required: ["action"]
     )
 
-    static let computerUseV2Definition: ChatToolDefinition = {
-        let tool = ComputerUseV2ToolDefinition.shared
-        return definition(name: tool.name, description: tool.description,
-            properties: tool.properties.mapValues { .init(type: $0.type, description: $0.description) },
-            required: tool.required)
-    }()
-
     /// The actions mcp_manage offers; the executor dispatches every one of them.
     static let mcpManageActions = ["list", "status", "create", "patch", "remove", "enable", "disable", "reconnect", "authenticate", "logout"]
 
@@ -891,9 +886,9 @@ enum HarnessToolDefinitions {
             "transport": .init(type: "string", description: "create only: http or stdio."),
             "url": .init(type: "string", description: "create only: absolute HTTP endpoint, without credentials."),
             "command": .init(type: "string", description: "create only: stdio executable."),
-            "args": .init(type: "array", description: "create only: public stdio arguments."),
+            "args": .init(type: "array", description: "create only: public stdio arguments.", items: .init(type: "string")),
             "set": .init(type: "object", description: "patch only: \(MCPStore.patchableFields.sorted().joined(separator: ", ")). Dictionaries merge by key; credential references only; oauth accepts clientId only."),
-            "remove": .init(type: "array", description: "patch only: fields or env.NAME/headers.NAME entries to remove explicitly.")
+            "remove": .init(type: "array", description: "patch only: fields or env.NAME/headers.NAME entries to remove explicitly.", items: .init(type: "string"))
         ]
         // Offered only when a profile can be used in this build.
         let profiles = MCPServerProfile.available.map(\.rawValue)

@@ -2,45 +2,29 @@ import Foundation
 
 enum BuiltInExtensionBuilderSkill {
     static let skillID = "extension-card-builder"
-    static let version = "1.0.0"
+    static let version = "1.1.0"
 
     static func targetDirectoryURL(fileManager: FileManager = .default) -> URL {
-        fileManager.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Application Support/Limare/skills", isDirectory: true)
+        SkillScanner.builtInSkillsRoot(fileManager: fileManager)
             .appendingPathComponent(skillID, isDirectory: true)
-    }
-
-    static func targetFileURL(fileManager: FileManager = .default) -> URL {
-        targetDirectoryURL(fileManager: fileManager).appendingPathComponent("SKILL.md")
     }
 
     /// Idempotently syncs the built-in `extension-card-builder` meta-skill to Application Support
     /// only when missing or outdated. Callers using custom test roots should skip this.
     static func syncIfNeeded(fileManager: FileManager = .default) {
-        let dirURL = targetDirectoryURL(fileManager: fileManager)
-        let fileURL = dirURL.appendingPathComponent("SKILL.md")
-
-        if fileManager.fileExists(atPath: fileURL.path),
-           let existing = try? String(contentsOf: fileURL, encoding: .utf8) {
-            let parsed = SkillParser.parse(skillMD: existing)
-            if parsed.version == version && existing == markdownContent {
-                return
-            }
-        }
-
-        do {
-            try fileManager.createDirectory(at: dirURL, withIntermediateDirectories: true)
-            try markdownContent.write(to: fileURL, atomically: true, encoding: .utf8)
-        } catch {
-            // Best-effort sync; SkillStore continues without crashing if disk is read-only.
-        }
+        SkillScanner.syncBuiltInSkill(
+            id: skillID,
+            version: version,
+            markdownContent: markdownContent,
+            fileManager: fileManager
+        )
     }
 
     static let markdownContent: String = """
 ---
 name: extension-card-builder
 description: Standard workflow for connecting, deploying, or integrating any external tool, CLI, API, email, or MCP service into Limare as a user-manageable Extension Card.
-version: 1.0.0
+version: \(version)
 hidden: true
 ---
 
@@ -94,7 +78,7 @@ Use lowercase kebab-case for `<slug>` (e.g., `agent-reach`, `github`, `email-ima
 ---
 name: <Human-Friendly Card Title, e.g. GitHub or Agent Reach>
 description: <One clear sentence describing what this extension lets the user do.>
-version: 1.0.0
+version: 1.1.0
 icon: <Optional valid macOS SF Symbol name, e.g. flame.fill, envelope.fill, globe, terminal, chevron.left.forwardslash.chevron.right>
 color: <One of: amber | coral | sage | slate | plum | stone>
 examples:
@@ -113,6 +97,10 @@ mcp_servers:
 ## How to Use
 - Exact CLI commands, flags, or MCP tool names verified during Step 3.
 - Common workflows and error handling tips.
+
+## Update
+- *(Optional)* Exact commands to check for updates (e.g., `<cli> --version` / check-update) and apply upgrades.
+- If backed by an MCP server, remind the agent to call `mcp_manage(action: "reconnect", server_id: "<server_id>")` after upgrading.
 ```
 
 > Note on `examples`: Write 2–3 concrete, high-value prompts in the user's language. Omit `mcp_servers` if the card uses a CLI/Skill only.

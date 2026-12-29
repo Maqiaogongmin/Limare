@@ -14,11 +14,13 @@ import UniformTypeIdentifiers
 // cards, `question.answer` answers or skips one, and a conversation summary says it waits.
 // v8: rename, pin and archive visible conversations through their canonical store.
 // v9: read markers, moving conversations and an on-demand archive with restore.
+// v13: execution visibility (context usage, answered questions, inline subagent tasks, failed-tool change notices, plan items, queued preview) and approval remember options.
 
 enum RemoteWire {
-    static let protocolVersion = 12
+    static let protocolVersion = 13
     /// The longest input text a client may submit.
     static let maxInputCharacters = 64 * 1024
+    static let maxSearchQueryCharacters = 256
     static let maxRequestIDLength = 64
     /// At most this many attachments wait unsent per connection (= the Mac composer's limit).
     static let maxPendingAttachments = 8
@@ -63,6 +65,21 @@ struct RemoteProjectSummary: Codable, Equatable, Sendable {
     let id: UUID
     let name: String
     let isPinned: Bool
+}
+
+struct RemoteSearchHit: Codable, Equatable, Sendable {
+    let conversationID: UUID
+    let matchedTitle: Bool
+    let matchedMessageID: UUID?
+    let snippet: String?
+    let matchCount: Int
+}
+
+struct RemoteSearchResults: Codable, Equatable, Sendable {
+    let query: String
+    let tokens: [String]
+    let projectIDs: [UUID]
+    let hits: [RemoteSearchHit]
 }
 
 /// A model a conversation can use: a Model Group or one provider's model.
@@ -154,11 +171,54 @@ struct RemoteCompactions: Codable, Equatable, Sendable {
     let current: Current?
 }
 
+struct RemoteContextUsage: Codable, Equatable, Sendable {
+    let headline: String
+    let detail: String
+    let provenance: String
+    let source: String
+    let footnote: String?
+    let notice: String?
+}
+
+struct RemoteAnsweredQuestions: Codable, Equatable, Sendable {
+    struct Item: Codable, Equatable, Sendable {
+        let question: String
+        let labels: [String]
+        let otherText: String?
+    }
+
+    let items: [Item]
+    let statusText: String?
+}
+
+struct RemoteSubagentTask: Codable, Equatable, Sendable {
+    let id: UUID
+    let title: String
+    let role: String
+    let status: String
+    let statusLabel: String
+    let summary: String?
+    let failure: String?
+}
+
+struct RemotePlanItem: Codable, Equatable, Sendable {
+    let step: String
+    let status: String
+}
+
 /// The open conversation's composer settings.
 struct RemoteConversationSettings: Codable, Equatable, Sendable {
     let model: RemoteModelRef?
     let modelLabel: String
     let thinking: RemoteThinking?
+    let contextUsage: RemoteContextUsage?
+
+    init(model: RemoteModelRef?, modelLabel: String, thinking: RemoteThinking?, contextUsage: RemoteContextUsage? = nil) {
+        self.model = model
+        self.modelLabel = modelLabel
+        self.thinking = thinking
+        self.contextUsage = contextUsage
+    }
 }
 
 struct RemoteAttachment: Codable, Equatable, Sendable {
@@ -258,6 +318,48 @@ struct RemoteToolCall: Codable, Equatable, Sendable {
     let summary: String?
     /// The workspace file a file tool reads or writes, shown as a card under the call.
     let file: RemoteFile?
+    /// Files modified by a tool call that did not succeed (from UndoJournalStore).
+    let changedFilesOnFailure: [String]
+    /// Structured resolution of an `ask_user_question` call (from `questionResolution`).
+    let answeredQuestions: RemoteAnsweredQuestions?
+    /// Inline subagent task records started by a `delegate_task` call.
+    let subagentTasks: [RemoteSubagentTask]
+
+    init(
+        id: UUID,
+        name: String,
+        state: String,
+        approvalState: String,
+        input: String,
+        inputTruncated: Bool,
+        output: String,
+        outputTruncated: Bool,
+        errorMessage: String?,
+        durationMs: Int?,
+        shellExitCode: Int32?,
+        summary: String?,
+        file: RemoteFile?,
+        changedFilesOnFailure: [String] = [],
+        answeredQuestions: RemoteAnsweredQuestions? = nil,
+        subagentTasks: [RemoteSubagentTask] = []
+    ) {
+        self.id = id
+        self.name = name
+        self.state = state
+        self.approvalState = approvalState
+        self.input = input
+        self.inputTruncated = inputTruncated
+        self.output = output
+        self.outputTruncated = outputTruncated
+        self.errorMessage = errorMessage
+        self.durationMs = durationMs
+        self.shellExitCode = shellExitCode
+        self.summary = summary
+        self.file = file
+        self.changedFilesOnFailure = changedFilesOnFailure
+        self.answeredQuestions = answeredQuestions
+        self.subagentTasks = subagentTasks
+    }
 }
 
 struct RemoteMessage: Codable, Equatable, Sendable {
@@ -292,13 +394,29 @@ struct RemoteRunState: Codable, Equatable, Sendable {
     let run: RemoteRun?
     let queuedCount: Int
     let queueHeld: Bool
+    let queuedPreview: String?
+    let planItems: [RemotePlanItem]
+
+    init(
+        run: RemoteRun?,
+        queuedCount: Int,
+        queueHeld: Bool,
+        queuedPreview: String? = nil,
+        planItems: [RemotePlanItem] = []
+    ) {
+        self.run = run
+        self.queuedCount = queuedCount
+        self.queueHeld = queueHeld
+        self.queuedPreview = queuedPreview
+        self.planItems = planItems
+    }
 }
 
 struct RemoteApproval: Codable, Equatable, Sendable {
     enum Kind: String, Codable, Sendable {
         /// A tool call waiting for PermissionStore.
         case tool
-        /// A Computer Use app waiting for ComputerUseAppAuthorizationStore.
+        /// Legacy Computer Use app approval kind kept for Remote protocol wire compatibility.
         case app
     }
 
@@ -316,6 +434,44 @@ struct RemoteApproval: Codable, Equatable, Sendable {
     let isHighRisk: Bool
     let appName: String?
     let bundleID: String?
+    let canRememberMCPTool: Bool
+    let browserSite: String?
+
+    init(
+        kind: Kind,
+        id: UUID,
+        conversationID: UUID?,
+        conversationTitle: String?,
+        toolName: String?,
+        summary: String?,
+        reason: String?,
+        command: String?,
+        affectedPaths: [String],
+        environmentKeys: [String],
+        requestsNetwork: Bool,
+        isHighRisk: Bool,
+        appName: String?,
+        bundleID: String?,
+        canRememberMCPTool: Bool = false,
+        browserSite: String? = nil
+    ) {
+        self.kind = kind
+        self.id = id
+        self.conversationID = conversationID
+        self.conversationTitle = conversationTitle
+        self.toolName = toolName
+        self.summary = summary
+        self.reason = reason
+        self.command = command
+        self.affectedPaths = affectedPaths
+        self.environmentKeys = environmentKeys
+        self.requestsNetwork = requestsNetwork
+        self.isHighRisk = isHighRisk
+        self.appName = appName
+        self.bundleID = bundleID
+        self.canRememberMCPTool = canRememberMCPTool
+        self.browserSite = browserSite
+    }
 }
 
 /// A question card a run waits on (`ask_user_question`).
@@ -361,6 +517,7 @@ enum RemoteCommand: Equatable, Sendable {
     case archiveConversation(UUID)
     case listArchived
     case restoreConversation(UUID)
+    case searchConversations(query: String, includeArchived: Bool)
     /// `model` and `thinking` only for a new conversation (no `conversationID`).
     case submit(conversationID: UUID?, projectID: UUID?, text: String, mode: SubmitMode,
                 attachmentIDs: [UUID] = [], model: RemoteModelRef? = nil, thinking: String? = nil)
@@ -373,7 +530,7 @@ enum RemoteCommand: Equatable, Sendable {
     case resume(UUID)
     case resumeQueue(UUID)
     case clearQueue(UUID)
-    case resolveApproval(kind: RemoteApproval.Kind, id: UUID, approved: Bool)
+    case resolveApproval(kind: RemoteApproval.Kind, id: UUID, approved: Bool, rememberMCPTool: Bool = false, rememberBrowserSite: Bool = false)
     /// `skip` ends the card unanswered; otherwise `answers` has one answer per question.
     case answerQuestion(id: UUID, skip: Bool, answers: [RemoteQuestionAnswer])
 
@@ -388,6 +545,7 @@ enum RemoteCommand: Equatable, Sendable {
         case .archiveConversation: "conversation.archive"
         case .listArchived: "archive.list"
         case .restoreConversation: "archive.restore"
+        case .searchConversations: "conversations.search"
         case .submit: "input.submit"
         case .setModel: "conversation.setModel"
         case .setThinking: "conversation.setThinking"
@@ -416,7 +574,9 @@ struct RemoteCommandFrame: Decodable, Equatable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case type, requestID, conversationID, beforeMessageID, projectID, text, mode, kind, approvalID, approved
+        case rememberMCPTool, rememberBrowserSite
         case attachmentIDs, model, thinking, level, attachmentID, questionID, skip, answers, title, isPinned, isUnread
+        case query, includeArchived
     }
 
     init(from decoder: Decoder) throws {
@@ -453,6 +613,13 @@ struct RemoteCommandFrame: Decodable, Equatable, Sendable {
             command = .listArchived
         case "archive.restore":
             command = .restoreConversation(try conversation())
+        case "conversations.search":
+            let query = try container.decode(String.self, forKey: .query)
+            guard query.count <= RemoteWire.maxSearchQueryCharacters else {
+                throw DecodingError.dataCorruptedError(forKey: .query, in: container, debugDescription: "query is longer than \(RemoteWire.maxSearchQueryCharacters) characters")
+            }
+            let includeArchived = try container.decodeIfPresent(Bool.self, forKey: .includeArchived) ?? false
+            command = .searchConversations(query: query, includeArchived: includeArchived)
         case "input.submit":
             let text = try container.decode(String.self, forKey: .text)
             guard text.count <= RemoteWire.maxInputCharacters else {
@@ -494,7 +661,9 @@ struct RemoteCommandFrame: Decodable, Equatable, Sendable {
             command = .resolveApproval(
                 kind: try container.decode(RemoteApproval.Kind.self, forKey: .kind),
                 id: try container.decode(UUID.self, forKey: .approvalID),
-                approved: try container.decode(Bool.self, forKey: .approved)
+                approved: try container.decode(Bool.self, forKey: .approved),
+                rememberMCPTool: try container.decodeIfPresent(Bool.self, forKey: .rememberMCPTool) ?? false,
+                rememberBrowserSite: try container.decodeIfPresent(Bool.self, forKey: .rememberBrowserSite) ?? false
             )
         case "question.answer":
             let answers = try container.decodeIfPresent([RemoteQuestionAnswer].self, forKey: .answers) ?? []
@@ -536,12 +705,12 @@ enum RemoteServerEvent: Encodable, Equatable, Sendable {
     case approvalsChanged(approvals: [RemoteApproval])
     /// Every waiting question card, oldest first: sent when one appears or ends.
     case questionsChanged(questions: [RemoteQuestion])
-    case commandResult(requestID: String, ok: Bool, error: String?, admission: String?, conversationID: UUID?)
+    case commandResult(requestID: String, ok: Bool, error: String?, admission: String?, conversationID: UUID?, search: RemoteSearchResults? = nil)
 
     private enum CodingKeys: String, CodingKey {
         case type, protocolVersion, connectionID, conversations, projects, models, approvals, questions, commands, conversation, messages, hasEarlier, runState, settings
         case compactions
-        case upserts, removed, conversationID, message, requestID, ok, error, admission, archived
+        case upserts, removed, conversationID, message, requestID, ok, error, admission, archived, search
     }
 
     func encode(to encoder: Encoder) throws {
@@ -605,13 +774,14 @@ enum RemoteServerEvent: Encodable, Equatable, Sendable {
         case .questionsChanged(let questions):
             try container.encode("questions.changed", forKey: .type)
             try container.encode(questions, forKey: .questions)
-        case .commandResult(let requestID, let ok, let error, let admission, let conversationID):
+        case .commandResult(let requestID, let ok, let error, let admission, let conversationID, let search):
             try container.encode("command.result", forKey: .type)
             try container.encode(requestID, forKey: .requestID)
             try container.encode(ok, forKey: .ok)
             try container.encodeIfPresent(error, forKey: .error)
             try container.encodeIfPresent(admission, forKey: .admission)
             try container.encodeIfPresent(conversationID, forKey: .conversationID)
+            try container.encodeIfPresent(search, forKey: .search)
         }
     }
 }

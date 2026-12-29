@@ -19,6 +19,38 @@ struct SkillScanner {
         ]
     }
 
+    static func builtInSkillsRoot(fileManager: FileManager = .default) -> URL {
+        fileManager.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/Limare/skills", isDirectory: true)
+    }
+
+    /// Idempotently syncs a built-in skill's `SKILL.md` to Application Support only when missing or outdated.
+    static func syncBuiltInSkill(
+        id: String,
+        version: String,
+        markdownContent: String,
+        fileManager: FileManager = .default
+    ) {
+        let dirURL = builtInSkillsRoot(fileManager: fileManager)
+            .appendingPathComponent(id, isDirectory: true)
+        let fileURL = dirURL.appendingPathComponent("SKILL.md")
+
+        if fileManager.fileExists(atPath: fileURL.path),
+           let existing = try? String(contentsOf: fileURL, encoding: .utf8) {
+            let parsed = SkillParser.parse(skillMD: existing)
+            if parsed.version == version && existing == markdownContent {
+                return
+            }
+        }
+
+        do {
+            try fileManager.createDirectory(at: dirURL, withIntermediateDirectories: true)
+            try markdownContent.write(to: fileURL, atomically: true, encoding: .utf8)
+        } catch {
+            // Best-effort sync; SkillStore continues without crashing if disk is read-only.
+        }
+    }
+
     static func defaultGlobalRoots(fileManager: FileManager = .default) -> [URL] {
         let home = fileManager.homeDirectoryForCurrentUser
         return [
@@ -26,7 +58,7 @@ struct SkillScanner {
             home.appendingPathComponent(".claude/skills", isDirectory: true),
             home.appendingPathComponent(".config/skills", isDirectory: true),
             home.appendingPathComponent(".limare/skills", isDirectory: true),
-            home.appendingPathComponent("Library/Application Support/Limare/skills", isDirectory: true)
+            builtInSkillsRoot(fileManager: fileManager)
         ]
     }
 

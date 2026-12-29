@@ -19,8 +19,67 @@ enum MessageLinks {
     static func url(forDestination destination: String) -> URL? {
         let trimmed = destination.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !trimmed.hasPrefix("#") else { return nil }
-        return URL(string: trimmed)
-            ?? trimmed.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed).flatMap { URL(string: $0) }
+        if let direct = URL(string: trimmed, encodingInvalidCharacters: false) {
+            return direct
+        }
+        return URL(string: percentEncodingInvalidCharacters(in: trimmed), encodingInvalidCharacters: false)
+    }
+
+    /// Resolves a `.link` attribute (`URL` or `String`) to a standardized local file URL when it
+    /// names a local file (`file://`, absolute `/...`, home `~/...`, or an existing path relative
+    /// to `workspaceURL`). Missing explicit `file://`, `/...`, or `~/...` paths still return their
+    /// file URL so the context menu can show "File not found" and allow copying the path.
+    static func localFileURL(
+        forLinkValue value: Any?,
+        workspaceURL: URL? = nil,
+        fileExists: (URL) -> Bool = { FileManager.default.fileExists(atPath: $0.path) }
+    ) -> URL? {
+        let resolvedURL: URL?
+        if let url = value as? URL {
+            resolvedURL = url
+        } else if let destination = value as? String {
+            resolvedURL = url(forDestination: destination)
+        } else {
+            resolvedURL = nil
+        }
+        guard let url = resolvedURL else { return nil }
+        return resolveLocalFileURL(
+            for: url,
+            workspaceURL: workspaceURL,
+            includeMissingExplicitPaths: true,
+            fileExists: fileExists
+        )
+    }
+
+    /// Percent-encodes UTF-8 bytes outside RFC 3986 unreserved + general/sub-delimiters while
+    /// preserving already-valid `%XX` hex triplets so mixed CJK + `%20` links are not double-encoded.
+    private static func percentEncodingInvalidCharacters(in input: String) -> String {
+        let allowed = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~:/?#@!$&'()*+,;=")
+        func isHexDigit(_ byte: UInt8) -> Bool {
+            (byte >= 0x30 && byte <= 0x39)
+                || (byte >= 0x41 && byte <= 0x46)
+                || (byte >= 0x61 && byte <= 0x66)
+        }
+        let bytes = Array(input.utf8)
+        var output = ""
+        output.reserveCapacity(bytes.count)
+        var index = 0
+        while index < bytes.count {
+            let byte = bytes[index]
+            if byte == 0x25, index + 2 < bytes.count, isHexDigit(bytes[index + 1]), isHexDigit(bytes[index + 2]) {
+                output.append(Character(UnicodeScalar(byte)))
+                output.append(Character(UnicodeScalar(bytes[index + 1])))
+                output.append(Character(UnicodeScalar(bytes[index + 2])))
+                index += 3
+            } else if byte < 0x80, allowed.contains(UnicodeScalar(byte)) {
+                output.append(Character(UnicodeScalar(byte)))
+                index += 1
+            } else {
+                output.append(String(format: "%%%02X", byte))
+                index += 1
+            }
+        }
+        return output
     }
 
     /// Where a click on `url` goes. A scheme-less destination is a file when one exists there
@@ -37,10 +96,19 @@ enum MessageLinks {
             return inDefaultBrowser ? .system(url) : .web(url)
         case "file":
             // ⌘ does not apply to files: `FileOpening` decides how each opens.
-            return fileExists(url) ? .file(url.standardizedFileURL) : nil
+            return resolveLocalFileURL(
+                for: url,
+                workspaceURL: workspaceURL,
+                includeMissingExplicitPaths: false,
+                fileExists: fileExists
+            ).map(Target.file)
         case nil:
-            let path = url.path(percentEncoded: false)
-            if let fileURL = fileURL(forPath: path, workspaceURL: workspaceURL), fileExists(fileURL) {
+            if let fileURL = resolveLocalFileURL(
+                for: url,
+                workspaceURL: workspaceURL,
+                includeMissingExplicitPaths: false,
+                fileExists: fileExists
+            ) {
                 return .file(fileURL)
             }
             let host = url.relativeString.prefix { $0 != "/" && $0 != "?" && $0 != "#" }
@@ -53,11 +121,32 @@ enum MessageLinks {
         }
     }
 
-    private static func fileURL(forPath path: String, workspaceURL: URL?) -> URL? {
+    private static func resolveLocalFileURL(
+        for url: URL,
+        workspaceURL: URL?,
+        includeMissingExplicitPaths: Bool,
+        fileExists: (URL) -> Bool
+    ) -> URL? {
+        if url.isFileURL {
+            let standardized = url.standardizedFileURL
+            return (includeMissingExplicitPaths || fileExists(standardized)) ? standardized : nil
+        }
+        guard url.scheme == nil else { return nil }
+        let path = url.path(percentEncoded: false)
         guard !path.isEmpty else { return nil }
-        let expanded = (path as NSString).expandingTildeInPath
-        if expanded.hasPrefix("/") { return URL(fileURLWithPath: expanded).standardizedFileURL }
-        return workspaceURL.map { $0.appendingPathComponent(path).standardizedFileURL }
+        let isExplicitPath = (path.hasPrefix("/") && !path.hasPrefix("//")) || path.hasPrefix("~/")
+        let candidate: URL?
+        if isExplicitPath {
+            let expanded = (path as NSString).expandingTildeInPath
+            candidate = URL(fileURLWithPath: expanded).standardizedFileURL
+        } else {
+            candidate = workspaceURL.map { $0.appendingPathComponent(path).standardizedFileURL }
+        }
+        guard let candidate else { return nil }
+        if isExplicitPath && includeMissingExplicitPaths {
+            return candidate
+        }
+        return fileExists(candidate) ? candidate : nil
     }
 }
 

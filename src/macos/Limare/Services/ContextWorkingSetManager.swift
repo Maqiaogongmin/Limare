@@ -213,14 +213,20 @@ enum ContextWorkingSetManager {
         return protected
     }
 
-    static func ordinaryTailAllowance(effectiveInputBudget: Int) -> Int {
-        min(ordinaryTailTokenCeiling, Int((Double(effectiveInputBudget) * ordinaryTailBudgetFraction).rounded(.down)))
+    static func ordinaryTailAllowance(effectiveInputBudget: Int, fixedOverheadTokens: Int = 0) -> Int {
+        let availableBudget = max(0, effectiveInputBudget - max(0, fixedOverheadTokens))
+        return min(ordinaryTailTokenCeiling, Int((Double(availableBudget) * ordinaryTailBudgetFraction).rounded(.down)))
     }
 
     /// Whole ChatMessage units preserve their tool-call/result envelope. The suffix stops at
     /// the first older unit that cannot fit; mandatory units are selected separately.
-    static func ordinaryTailStartIndex(in messages: [ChatMessage], effectiveInputBudget: Int, calibrationFactor: Double) -> Int {
-        let allowance = ordinaryTailAllowance(effectiveInputBudget: effectiveInputBudget)
+    static func ordinaryTailStartIndex(
+        in messages: [ChatMessage],
+        effectiveInputBudget: Int,
+        calibrationFactor: Double,
+        fixedOverheadTokens: Int = 0
+    ) -> Int {
+        let allowance = ordinaryTailAllowance(effectiveInputBudget: effectiveInputBudget, fixedOverheadTokens: fixedOverheadTokens)
         var used = 0
         var start = messages.count
         for index in messages.indices.reversed() {

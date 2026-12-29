@@ -1,8 +1,8 @@
 import Foundation
 import UniformTypeIdentifiers
 
-/// Classifies file URLs into deterministic P0 FilePreviewKind categories.
-/// Strictly prioritizes explicit extensions and explicit exclusion of P1/P2 formats.
+/// Classifies file URLs into deterministic P0 FilePreviewKind categories
+/// and maps files to unified SF Symbols.
 public enum FilePreviewClassifier {
 
     public static func classify(url: URL) -> FilePreviewKind {
@@ -39,13 +39,36 @@ public enum FilePreviewClassifier {
             return .text
         }
 
-        // 7. Explicit Excluded P1/P2 Formats (Must be rejected to unsupported, not text)
-        if isExplicitUnsupported(ext: ext) {
-            return .unsupported(reason: String(localized: "Preview isn’t available for this file type."))
-        }
-
-        // 8. Conservative Fallback
+        // 7. Conservative Fallback
         return .unsupported(reason: String(localized: "Preview isn’t available for this file type."))
+    }
+
+    private static let structuredConfigExtensions: Set<String> = [
+        "json", "yaml", "yml", "xml", "toml"
+    ]
+
+    /// Single source of truth for file SF Symbols across the file tree and file cards.
+    public static func sfSymbol(for url: URL, kind: FilePreviewKind? = nil) -> String {
+        let ext = url.pathExtension.lowercased()
+        if structuredConfigExtensions.contains(ext) {
+            return "curlybraces"
+        }
+        switch kind ?? classify(url: url) {
+        case .markdown:
+            return "doc.text"
+        case .code:
+            return "chevron.left.forwardslash.chevron.right"
+        case .text:
+            return "doc.plaintext"
+        case .html:
+            return "globe"
+        case .image:
+            return "photo"
+        case .pdf:
+            return "doc.richtext"
+        case .unsupported:
+            return "doc"
+        }
     }
 
     private static func codeLanguage(for ext: String, filename: String) -> String? {
@@ -83,18 +106,5 @@ public enum FilePreviewClassifier {
         case "php": return "PHP"
         default: return nil
         }
-    }
-
-    private static func isExplicitUnsupported(ext: String) -> Bool {
-        let unsupportedExtensions: Set<String> = [
-            "csv", "tsv",
-            "doc", "docx", "xls", "xlsx", "ppt", "pptx",
-            "pages", "numbers", "key",
-            "mp3", "wav", "m4a", "aac", "flac", "ogg",
-            "mp4", "mov", "avi", "mkv", "webm",
-            "zip", "tar", "gz", "7z", "rar", "bz2", "xz",
-            "dmg", "pkg", "exe", "bin", "dat", "iso", "o", "a", "dylib", "so"
-        ]
-        return unsupportedExtensions.contains(ext)
     }
 }

@@ -22,11 +22,8 @@ final class PermissionStore {
         didSet {
             defaults.set(mode.rawValue, forKey: defaultsKey)
             logs.info("Permission", "Permission mode changed to \(mode.displayName).")
-            onModeChanged?(mode)
         }
     }
-
-    var onModeChanged: ((PermissionMode) -> Void)?
 
     private(set) var pendingApproval: PendingApproval?
 

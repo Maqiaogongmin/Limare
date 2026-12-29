@@ -16,15 +16,13 @@ enum AppSpacing {
     static let sidebarSectionGap: CGFloat = 18
     /// Between the composer and the window's bottom edge.
     static let composerBottom: CGFloat = 14
-    /// Between the composer's draft and its button row; with the editor's own 6pt inset, 26pt
+    /// Between the composer's draft and its button row; with the editor's own 4pt inset, 12pt
     /// between the text and the buttons.
-    static let composerDraftToolbarGap: CGFloat = 20
-    /// Airy outer card padding around the composer's draft and toolbar.
-    static let composerCardHorizontal: CGFloat = 18
-    static let composerCardTop: CGFloat = 18
-    static let composerCardBottom: CGFloat = 14
-    /// The same in a new conversation's fuller composer.
-    static let emptyStateDraftToolbarGap: CGFloat = 28
+    static let composerDraftToolbarGap: CGFloat = 8
+    /// Compact outer card padding around the composer's draft and toolbar.
+    static let composerCardHorizontal: CGFloat = 14
+    static let composerCardTop: CGFloat = 10
+    static let composerCardBottom: CGFloat = 10
     /// A new conversation: between the greeting's line and the composer card.
     static let emptyStateGreetingGap: CGFloat = 30
     /// The Work Surface sheet's inset from the window's edges and the chat beside it.
@@ -115,6 +113,24 @@ enum AppLayout {
     static let emptyStateCompactWidth: CGFloat = 540
     /// The fade at a scrolling transcript's or document's edges, where lines leave the view.
     static let scrollEdgeFade: CGFloat = 18
+    /// Tighter fade inside the compact composer draft editor so overflowing edges soften without hiding a whole line.
+    static let composerScrollEdgeFade: CGFloat = 10
+    /// Eased-in (opacity ≈ t²) stops shared by scroll-edge masks (`inverted: false`) and surface overlays (`inverted: true`).
+    /// For `inverted: true`, `1 - t` reverses the curve into a convex ease-out (1.0 -> 0.56 -> 0.25 -> 0.06 -> 0.0)
+    /// so the overlay is opaque only at the clip edge and clears quickly instead of blanking out an entire line.
+    static func scrollEdgeFadeStops(color: Color, inverted: Bool = false) -> [Gradient.Stop] {
+        let curve: [(location: CGFloat, opacity: Double)] = [
+            (0, 0), (0.25, 0.06), (0.5, 0.25), (0.75, 0.56), (1, 1)
+        ]
+        if inverted {
+            return curve.indices.map {
+                .init(color: color.opacity(curve[curve.count - 1 - $0].opacity), location: curve[$0].location)
+            }
+        }
+        return curve.map { point in
+            .init(color: color.opacity(point.opacity), location: point.location)
+        }
+    }
     /// The transcript's top edge, under the title bar: fully clear, then a fade to full ink.
     static let transcriptTopClear: CGFloat = 12
     static let transcriptTopFade: CGFloat = 20

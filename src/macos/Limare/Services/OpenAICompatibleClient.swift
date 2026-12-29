@@ -152,6 +152,7 @@ struct OpenAICompatibleClient: ProviderClient {
 
     private static let productionSession: URLSession = {
         let configuration = URLSessionConfiguration.default
+        configuration.urlCache = nil
         // Allow slow provider responses and long streams while keeping both waits bounded.
         configuration.timeoutIntervalForRequest = 180
         configuration.timeoutIntervalForResource = 3600

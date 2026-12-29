@@ -47,7 +47,9 @@ export class Composer {
     this.attachments = []; // { key, name, size, progress, status: uploading|ready|failed, id, message, connectionID }
     this.sending = false;
     // New conversation only. `model` null = Limare's default; `thinking` undefined = the model's default.
-    this.projectID = null;
+    this.draftKey = `limare.draft.${conversationID || 'new'}`;
+    const savedDraft = this.loadDraft();
+    this.projectID = conversationID ? null : savedDraft.projectID;
     this.model = null;
     this.thinking = undefined;
     // The "/" menu: the highlighted row, and the draft it was closed on (Escape) until the draft changes.
@@ -57,9 +59,11 @@ export class Composer {
     this.menu = h('div', { class: 'command-menu', role: 'listbox', 'aria-label': t('Commands'), hidden: true });
     this.strip = h('div', { class: 'attachment-strip', hidden: true });
     this.input = h('textarea', { rows: '1', placeholder: conversationID ? t('Message Limare') : t('New conversation: type the first message'), enterkeyhint: 'send', 'aria-label': t('Message') });
+    if (savedDraft.text) this.input.value = savedDraft.text;
     this.input.addEventListener('input', () => {
       this.commandSelection = 0;
       if (this.input.value !== this.commandDismissedDraft) this.commandDismissedDraft = null;
+      this.saveDraft();
       this.autosize();
       this.renderSend();
       this.renderMenu();
@@ -78,6 +82,44 @@ export class Composer {
       h('div', { class: 'composer-box' }, this.strip, this.input, h('div', { class: 'composer-row' }, this.tools, this.send)),
       this.error, this.fileInput);
     this.render();
+    if (savedDraft.text) this.autosize();
+  }
+
+  // Draft persistence (text + new-conversation project; attachments stay connection-scoped).
+  loadDraft() {
+    try {
+      const raw = localStorage.getItem(this.draftKey);
+      if (!raw) return { text: '', projectID: null };
+      const parsed = JSON.parse(raw);
+      return {
+        text: typeof parsed?.text === 'string' ? parsed.text : '',
+        projectID: !this.conversationID && typeof parsed?.projectID === 'string' ? parsed.projectID : null,
+      };
+    } catch {
+      return { text: '', projectID: null };
+    }
+  }
+
+  saveDraft() {
+    try {
+      const text = this.input?.value ?? '';
+      if (!text && (this.conversationID || !this.projectID)) {
+        localStorage.removeItem(this.draftKey);
+      } else {
+        const payload = this.conversationID ? { text } : { text, projectID: this.projectID };
+        localStorage.setItem(this.draftKey, JSON.stringify(payload));
+      }
+    } catch {
+      // Ignore storage failures (private mode / quota).
+    }
+  }
+
+  clearDraft() {
+    try {
+      localStorage.removeItem(this.draftKey);
+    } catch {
+      // Ignore storage failures.
+    }
   }
 
   // State ----------------------------------------------------------------------
@@ -112,6 +154,7 @@ export class Composer {
 
   setProject(projectID) {
     this.projectID = projectID;
+    this.saveDraft();
     this.render();
   }
 
@@ -158,7 +201,7 @@ export class Composer {
     switch (e.key) {
       case 'ArrowDown': this.commandSelection = (index + 1) % matches.length; break;
       case 'ArrowUp': this.commandSelection = (index - 1 + matches.length) % matches.length; break;
-      case 'Tab': this.input.value = `/${matches[index].name}`; this.renderSend(); break;
+      case 'Tab': this.input.value = `/${matches[index].name}`; this.saveDraft(); this.renderSend(); break;
       case 'Enter':
         if (e.shiftKey) return;
         this.runCommand(matches[index]);
@@ -214,6 +257,37 @@ export class Composer {
       type: 'button', class: 'chip-button model', disabled: !live || locked,
       title: locked ? t("The model can't change while a run is active") : '', onclick: () => this.pickModel(),
     }, h('span', {}, this.modelLabel()), icon('chevron', 14)));
+    if (this.conversationID) {
+      const usage = this.store.open?.settings?.contextUsage;
+      if (usage) {
+        this.tools.append(h('button', {
+          type: 'button',
+          class: `chip-button context-usage${usage.notice ? ' warn' : ''}`,
+          title: usage.detail,
+          onclick: () => this.showContextUsage(),
+        }, h('span', {}, usage.headline)));
+      }
+    }
+  }
+
+  showContextUsage() {
+    openPicker({
+      title: t('Context'),
+      build: () => {
+        const usage = this.store.open?.settings?.contextUsage;
+        if (!usage) return [];
+        return [{
+          title: usage.headline,
+          items: [
+            usage.detail,
+            usage.provenance,
+            usage.source,
+            usage.footnote,
+            usage.notice,
+          ].filter(Boolean).map((line) => ({ label: line, selected: false, onSelect: () => true })),
+        }];
+      },
+    });
   }
 
   renderSend() {
@@ -242,6 +316,10 @@ export class Composer {
 
   /// A new connection: uploads made on the old one were discarded by Limare with it.
   onHello() {
+    if (!this.conversationID && this.projectID && !this.store.project(this.projectID)) {
+      this.projectID = null;
+      this.saveDraft();
+    }
     const lost = this.attachments.filter((a) => a.connectionID && a.connectionID !== this.store.connectionID);
     if (lost.length) {
       this.attachments = this.attachments.filter((a) => !lost.includes(a));
@@ -403,7 +481,12 @@ export class Composer {
     this.sending = false;
     if (result.ok) {
       // The reader can continue typing or attach another file while the request is in flight.
-      if (this.input.value === draft) this.input.value = '';
+      if (this.input.value === draft) {
+        this.input.value = '';
+        this.clearDraft();
+      } else {
+        this.saveDraft();
+      }
       this.attachments = this.attachments.filter((a) => !attachmentIDs.includes(a.id));
       this.autosize();
       if (!this.conversationID && result.conversationID) {

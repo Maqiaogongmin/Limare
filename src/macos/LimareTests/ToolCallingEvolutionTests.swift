@@ -1022,7 +1022,7 @@ final class ToolCallingEvolutionTests: XCTestCase {
         XCTAssertTrue(messageText.contains("captured automatically to log_path"))
         let shellDef = try XCTUnwrap(HarnessToolDefinitions.workspaceTools.first { $0.function.name == "shell_execute" })
         let shellDefJSON = String(data: try JSONEncoder().encode(shellDef), encoding: .utf8) ?? ""
-        XCTAssertTrue(shellDefJSON.contains("replace the build's exit status"))
+        XCTAssertTrue(shellDefJSON.contains("mask exit codes"))
 
         try await Task.sleep(for: .milliseconds(550))
         let notice = try XCTUnwrap(delivered.first)
@@ -1122,77 +1122,6 @@ final class ToolCallingEvolutionTests: XCTestCase {
         XCTAssertEqual(reloadedPostTerminal.last?.kind, "computerUse.driver.sessionEnded")
     }
 
-    @MainActor
-    func testComputerUseApprovalEventPreservedInRuntimeEventStore() async throws {
-        final class MockActivation: ComputerUseActivationProviding, @unchecked Sendable {
-            func isActivated(conversationID: UUID) async -> Bool { true }
-            func currentGeneration(conversationID: UUID, runID: UUID) async -> Int { 1 }
-        }
-        final class MockApps: ComputerUseAppAuthorizing, @unchecked Sendable {
-            var askedName: String?
-            func getAuthorizationStatus(conversationID: UUID, bundleID: String) async -> ComputerUseAppAuthorizationState { .unknown }
-            func requestAppApproval(conversationID: UUID, bundleID: String, appLocalizedName: String) async -> ComputerUseAppAuthorizationState {
-                askedName = appLocalizedName
-                return .allowedForConversation
-            }
-        }
-        final class MockDriver: ComputerUseDriver, @unchecked Sendable {
-            func start() async throws {}
-            func readiness() async -> ComputerUseDriverReadiness { .ready(generation: 1) }
-            func shutdown() async {}
-            func listApplications() async throws -> [ApplicationInfo] {
-                [.init(bundleID: "com.apple.dt.Devices", pid: 123, name: "Devices", isRunning: true)]
-            }
-            func listWindows(pid: Int) async throws -> [WindowInfo] {
-                [.init(windowID: 1, pid: pid, title: "iPhone", bounds: .init(x: 0, y: 0, width: 300, height: 600))]
-            }
-            func installedApplicationName(bundleID: String) async -> String? {
-                bundleID == "com.apple.dt.Devices" ? "Devices" : nil
-            }
-            func launchApplication(bundleID: String, background: Bool) async throws -> ApplicationLaunchResult {
-                .init(bundleID: bundleID, pid: 123, windows: [])
-            }
-            func observeWindow(target: WindowTarget) async throws -> ComputerUseObservation {
-                .init(snapshotID: "s1", target: target, windowBounds: .init(x: 0, y: 0, width: 300, height: 600), elements: [], treeMarkdown: "[0] AXWindow", screenshotData: nil, timestamp: Date())
-            }
-            func click(element: ComputerUseElementRef) async throws -> ComputerUseDriverActionResult {
-                .init(actionType: "click", isSuccess: true, route: "ax", mode: "background", effect: "confirmed")
-            }
-        }
-
-        let root = try makeTempDir()
-        defer { try? FileManager.default.removeItem(at: root) }
-        let store = RuntimeEventStore(storageRootURL: root)
-        let convID = UUID()
-        let runID = UUID()
-        let apps = MockApps()
-        let engine = ComputerUseV2Engine(
-            driver: MockDriver(),
-            activationProvider: MockActivation(),
-            appAuthorizer: apps,
-            onEvent: { cID, rID, kind, summary in
-                Task { @MainActor in
-                    store.record(conversationID: cID, runID: rID, domain: .tool, kind: kind, summary: summary)
-                }
-            }
-        )
-        let res = await engine.dispatchAction(
-            input: .init(action: .capture, targetApp: "com.apple.dt.Devices"),
-            conversationID: convID,
-            runID: runID,
-            isAuthoritative: { true }
-        )
-        XCTAssertEqual(res.status, .dispatched)
-        XCTAssertEqual(apps.askedName, "Devices")
-        for _ in 0..<50 {
-            if store.events(for: runID).contains(where: { $0.kind == "computerUse.appApproval.requested" }) { break }
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        let approvalEvent = try XCTUnwrap(store.events(for: runID).first { $0.kind == "computerUse.appApproval.requested" })
-        XCTAssertNotEqual(approvalEvent.summary, "Runtime event")
-        XCTAssertTrue(approvalEvent.summary.contains("Devices"))
-    }
-
     func testShellTaskListIncludesISO8601StartedAt() async throws {
         let root = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -1266,6 +1195,353 @@ final class ToolCallingEvolutionTests: XCTestCase {
         let userResident = Set(userSplit.residentBuiltInTools.map(\.function.name))
         XCTAssertTrue(userResident.contains("attachment_copy"))
         XCTAssertTrue(userResident.contains("resource_convert"))
+    }
+
+    func testDefaultDeferredNamesIncludeEarlyLowFreqAndExcludeLateHighContextTools() {
+        let deferred = BuiltInToolCatalog.defaultDeferredNames
+        XCTAssertTrue(deferred.contains("browser_use"))
+        XCTAssertTrue(deferred.contains("ask_user_question"))
+        XCTAssertTrue(deferred.contains("conversation_read"))
+
+        XCTAssertFalse(deferred.contains("artifact_acquire"))
+        XCTAssertFalse(deferred.contains("artifact_register"))
+        XCTAssertFalse(deferred.contains("tool_result_read"))
+        XCTAssertFalse(deferred.contains("shell_task"))
+        XCTAssertFalse(deferred.contains("update_plan"))
+    }
+
+    func testSingleEnabledMCPToolIsDeferredAndInjectedOnNextManifestAfterToolSearch() throws {
+        let root = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let app = AppState(storageRootURL: root)
+        try app.mcp.addOrUpdate(MCPServerConfig(id: "solo", command: "true"))
+        let soloTool = MCPTool(
+            serverID: "solo",
+            name: "ping",
+            description: "Ping solo server",
+            inputSchema: AnyCodable.defaultObjectSchema
+        )
+        app.mcp.simulateDiscoveryForTesting(
+            serverID: "solo",
+            generation: app.mcp.connectionGenerationForTesting(serverID: "solo"),
+            tools: [soloTool]
+        )
+
+        let conversation = app.conversations.newConversation(workspace: nil)
+        let runID = UUID()
+        let firstManifest = app.conversationRuns.buildRuntimeCapabilityManifest(conversationID: conversation.id, runID: runID)
+        let firstToolNames = Set(firstManifest.toolDefinitions.map(\.function.name))
+        XCTAssertTrue(firstToolNames.contains("tool_search"))
+        XCTAssertFalse(firstToolNames.contains("mcp__solo__ping"))
+        XCTAssertTrue(firstManifest.systemPrompt.contains("# DEFERRED TOOLS"))
+        XCTAssertTrue(firstManifest.systemPrompt.contains("mcp__solo__ping"))
+
+        let searchOutcome = app.conversationRuns.runToolSearch(
+            ProviderToolCall(id: "solo-search", function: .init(name: "tool_search", arguments: #"{"query":"select:mcp__solo__ping"}"#)),
+            runID: runID
+        )
+        XCTAssertFalse(searchOutcome.isError)
+        XCTAssertTrue(searchOutcome.content.contains("mcp__solo__ping"))
+
+        let nextManifest = app.conversationRuns.buildRuntimeCapabilityManifest(conversationID: conversation.id, runID: runID)
+        let nextToolNames = Set(nextManifest.toolDefinitions.map(\.function.name))
+        XCTAssertTrue(nextToolNames.contains("mcp__solo__ping"))
+    }
+
+    func testResearchSubagentWithAllowWebKeepsBrowserAndConversationReadDirectlyWithoutToolSearch() throws {
+        let root = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let app = AppState(storageRootURL: root)
+        let conversation = app.conversations.newConversation(workspace: nil)
+        let childRunID = UUID()
+        app.conversationRuns.testRegisterSubagentRun(
+            SubagentRunBinding(
+                taskID: UUID(),
+                runID: childRunID,
+                parentConversationID: UUID(),
+                childConversationID: conversation.id,
+                role: .research,
+                allowWeb: true
+            )
+        )
+
+        let manifest = app.conversationRuns.buildRuntimeCapabilityManifest(conversationID: conversation.id, runID: childRunID)
+        let names = Set(manifest.toolDefinitions.map(\.function.name))
+        XCTAssertTrue(names.contains("browser_use"))
+        XCTAssertTrue(names.contains("conversation_read"))
+        XCTAssertFalse(names.contains("tool_search"))
+        XCTAssertFalse(manifest.systemPrompt.contains("# DEFERRED TOOLS"))
+    }
+
+    func testMainConversationRetainsBrowserAndAskUserQuestionSelfDescriptionWhileDeferred() throws {
+        let root = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let app = AppState(storageRootURL: root)
+        let conversation = app.conversations.newConversation(workspace: nil)
+        let manifest = app.conversationRuns.buildRuntimeCapabilityManifest(conversationID: conversation.id)
+        let names = Set(manifest.toolDefinitions.map(\.function.name))
+        XCTAssertFalse(names.contains("browser_use"))
+        XCTAssertFalse(names.contains("ask_user_question"))
+        XCTAssertTrue(names.contains("tool_search"))
+        XCTAssertTrue(manifest.systemPrompt.contains("browser_use drives Limare's per-conversation browser"))
+        XCTAssertTrue(manifest.systemPrompt.contains("ask_user_question shows the user a card of choices"))
+    }
+
+    func testPromptReadVersionTruthAndFileSearchContextCap20() async throws {
+        XCTAssertTrue(CodingAgentPrompt.base.contains("Use `file_read` before editing; `file_search` locates matches but does not record a read version."))
+        XCTAssertFalse(CodingAgentPrompt.base.contains("`file_search` and `file_read` record exact read versions"))
+
+        let schemaData = try JSONEncoder().encode(HarnessToolDefinitions.fileSearchDefinition)
+        let schemaJSON = try XCTUnwrap(JSONSerialization.jsonObject(with: schemaData) as? [String: Any])
+        let functionJSON = try XCTUnwrap(schemaJSON["function"] as? [String: Any])
+        let paramsJSON = try XCTUnwrap(functionJSON["parameters"] as? [String: Any])
+        let propsJSON = try XCTUnwrap(paramsJSON["properties"] as? [String: Any])
+        let ctxJSON = try XCTUnwrap(propsJSON["context_lines"] as? [String: Any])
+        let searchDesc = try XCTUnwrap(ctxJSON["description"] as? String)
+        XCTAssertTrue(searchDesc.contains("0-20"))
+
+        let root = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let lines = (1...60).map { "line_\($0) \( $0 == 30 ? "NEEDLE" : "pad")" }.joined(separator: "\n") + "\n"
+        try lines.write(to: root.appendingPathComponent("Sample.swift"), atomically: true, encoding: .utf8)
+
+        let logs = DebugLogStore(storageRootURL: root, osLogProjection: { _, _, _ in })
+        let workspace = WorkspaceStore(persistence: .runScoped, logs: logs)
+        try workspace.setWorkspace(root)
+        let permissions = PermissionStore(logs: logs, initialMode: .fullAccess)
+        let executor = ToolExecutor(workspace: workspace, permissions: permissions, logs: logs)
+
+        let ctx15 = await executor.execute(
+            ProviderToolCall(id: "fs-15", function: .init(name: "file_search", arguments: #"{"query":"NEEDLE","mode":"content","context_lines":15}"#)),
+            onUpdate: { _ in }
+        )
+        XCTAssertFalse(ctx15.isError)
+        let json15 = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(ctx15.content.utf8)) as? [String: Any])
+        let first15 = try XCTUnwrap((json15["results"] as? [[String: Any]])?.first)
+        XCTAssertEqual((first15["context_before"] as? [String])?.count, 15)
+        XCTAssertEqual((first15["context_after"] as? [String])?.count, 15)
+        XCTAssertNil(json15["truncation_hint"])
+
+        let ctx30 = await executor.execute(
+            ProviderToolCall(id: "fs-30", function: .init(name: "file_search", arguments: #"{"query":"NEEDLE","mode":"content","context_lines":30}"#)),
+            onUpdate: { _ in }
+        )
+        XCTAssertFalse(ctx30.isError)
+        let json30 = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(ctx30.content.utf8)) as? [String: Any])
+        let first30 = try XCTUnwrap((json30["results"] as? [[String: Any]])?.first)
+        XCTAssertEqual((first30["context_before"] as? [String])?.count, 20)
+        XCTAssertEqual((first30["context_after"] as? [String])?.count, 20)
+        let hint30 = try XCTUnwrap(json30["truncation_hint"] as? String)
+        XCTAssertTrue(hint30.contains("20"))
+        XCTAssertTrue(hint30.contains("file_read"))
+
+        let nonContent = await executor.execute(
+            ProviderToolCall(id: "fs-files-30", function: .init(name: "file_search", arguments: #"{"query":"NEEDLE","mode":"files_with_matches","context_lines":30}"#)),
+            onUpdate: { _ in }
+        )
+        XCTAssertFalse(nonContent.isError)
+        let jsonNonContent = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(nonContent.content.utf8)) as? [String: Any])
+        XCTAssertNil(jsonNonContent["truncation_hint"])
+    }
+
+    // MARK: - 2026-12-29 Runtime Usage Audit Regression Tests
+
+    func testEditArgumentsIgnoresEmptyTopLevelPairWhenEditsPresent() throws {
+        let jsonWithPlaceholder = #"{"path":"a.txt","old_text":"","new_text":"","edits":[{"old_text":"x","new_text":"y"}]}"#
+        let withPlaceholder = try JSONDecoder().decode(EditArguments.self, from: Data(jsonWithPlaceholder.utf8))
+        XCTAssertEqual(withPlaceholder.resolvedHunks.count, 1)
+        XCTAssertEqual(withPlaceholder.resolvedHunks[0].oldText, "x")
+        XCTAssertEqual(withPlaceholder.resolvedHunks[0].newText, "y")
+
+        let jsonDeletion = #"{"path":"a.txt","old_text":"x","new_text":""}"#
+        let deletion = try JSONDecoder().decode(EditArguments.self, from: Data(jsonDeletion.utf8))
+        XCTAssertEqual(deletion.resolvedHunks.count, 1)
+        XCTAssertEqual(deletion.resolvedHunks[0].oldText, "x")
+        XCTAssertEqual(deletion.resolvedHunks[0].newText, "")
+
+        let jsonEmptyOnly = #"{"path":"a.txt","old_text":"","new_text":""}"#
+        let emptyOnly = try JSONDecoder().decode(EditArguments.self, from: Data(jsonEmptyOnly.utf8))
+        XCTAssertEqual(emptyOnly.resolvedHunks.count, 1)
+        XCTAssertEqual(emptyOnly.resolvedHunks[0].oldText, "")
+        XCTAssertEqual(emptyOnly.resolvedHunks[0].newText, "")
+    }
+
+    func testBuiltInComputerUseSkillFrontmatterAndUpdateGuide() {
+        let parsed = SkillParser.parse(skillMD: BuiltInComputerUseSkill.markdownContent)
+        XCTAssertEqual(parsed.name, "Computer Use")
+        XCTAssertEqual(parsed.version, BuiltInComputerUseSkill.version)
+        XCTAssertFalse(parsed.isHidden)
+        XCTAssertEqual(parsed.mcpServers, [BuiltInComputerUseSkill.mcpServerID])
+        XCTAssertFalse(parsed.examples.isEmpty)
+        XCTAssertTrue(BuiltInComputerUseSkill.markdownContent.contains("## Update"))
+        XCTAssertTrue(BuiltInComputerUseSkill.markdownContent.contains("cua-driver check-update --json"))
+        XCTAssertTrue(BuiltInComputerUseSkill.markdownContent.contains("cua-driver update --apply --json"))
+        XCTAssertTrue(BuiltInComputerUseSkill.markdownContent.contains("mcp_manage"))
+    }
+
+    func testMCPConnectionResolvesCuaDriverExternalFirstThenBundledDirect() {
+        let bundleURL = URL(fileURLWithPath: "/Applications/Limare.app")
+        let bundled = "/Applications/Limare.app/\(BuiltInComputerUseSkill.bundledHelperRelativePath)"
+        let externalApp = BuiltInComputerUseSkill.externalAppBinaryPath
+        let pathBin = "/opt/homebrew/bin/\(BuiltInComputerUseSkill.mcpServerID)"
+        let bundleHelperDir = "/Applications/Limare.app/Contents/Helpers"
+
+        XCTAssertEqual(externalApp, "/Applications/CuaDriver.app/Contents/MacOS/cua-driver")
+
+        // 1. External CuaDriver.app wins over PATH and bundled helper; keeps ["mcp"] without --direct.
+        let r1 = MCPConnection.resolveStdioLaunch(
+            command: BuiltInComputerUseSkill.mcpServerID,
+            args: BuiltInComputerUseSkill.defaultMCPArgs,
+            loginPATH: "\(bundleHelperDir):/opt/homebrew/bin",
+            bundleURL: bundleURL,
+            isExecutable: { [externalApp, pathBin, bundled].contains($0) }
+        )
+        XCTAssertEqual(r1, .init(command: externalApp, args: ["mcp"]))
+
+        // 2. External PATH binary wins over bundled helper, and PATH entries inside bundleURL are ignored.
+        let r2 = MCPConnection.resolveStdioLaunch(
+            command: "cua-driver",
+            args: ["mcp"],
+            loginPATH: "\(bundleHelperDir):/opt/homebrew/bin",
+            bundleURL: bundleURL,
+            externalAppBinaryPath: externalApp,
+            isExecutable: { [pathBin, bundled].contains($0) }
+        )
+        XCTAssertEqual(r2, .init(command: pathBin, args: ["mcp"]))
+
+        // 3. Bundled fallback appends --direct for bare `mcp`, does not duplicate it or add it with --socket.
+        let r3 = MCPConnection.resolveStdioLaunch(
+            command: "cua-driver",
+            args: ["mcp"],
+            loginPATH: bundleHelperDir,
+            bundleURL: bundleURL,
+            externalAppBinaryPath: externalApp,
+            isExecutable: { $0 == bundled }
+        )
+        XCTAssertEqual(r3, .init(command: bundled, args: ["mcp", "--direct"]))
+
+        let r3Direct = MCPConnection.resolveStdioLaunch(
+            command: "cua-driver",
+            args: ["mcp", "--direct"],
+            loginPATH: nil,
+            bundleURL: bundleURL,
+            externalAppBinaryPath: externalApp,
+            isExecutable: { $0 == bundled }
+        )
+        XCTAssertEqual(r3Direct, .init(command: bundled, args: ["mcp", "--direct"]))
+
+        let r3Socket = MCPConnection.resolveStdioLaunch(
+            command: "cua-driver",
+            args: ["mcp", "--socket", "/tmp/cua.sock"],
+            loginPATH: nil,
+            bundleURL: bundleURL,
+            externalAppBinaryPath: externalApp,
+            isExecutable: { $0 == bundled }
+        )
+        XCTAssertEqual(r3Socket, .init(command: bundled, args: ["mcp", "--socket", "/tmp/cua.sock"]))
+
+        // 4. Unrelated commands and explicit paths pass through unchanged.
+        let rOther = MCPConnection.resolveStdioLaunch(
+            command: "npx",
+            args: ["-y", "some-mcp"],
+            loginPATH: "/opt/homebrew/bin",
+            bundleURL: bundleURL,
+            externalAppBinaryPath: externalApp,
+            isExecutable: { _ in true }
+        )
+        XCTAssertEqual(rOther, .init(command: "npx", args: ["-y", "some-mcp"]))
+    }
+
+    @MainActor
+    func testMCPStoreSeedsBuiltInCuaDriverOnceAndRespectsDeletionAndLegacyPrefs() throws {
+        let root = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let suiteName = "limare.test.cu-seed.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let legacyPrefs = root.appendingPathComponent(BuiltInComputerUseSkill.legacyPreferencesFileName)
+        try #"{"isEnabled":false}"#.data(using: .utf8)!.write(to: legacyPrefs)
+
+        let logs = DebugLogStore(storageRootURL: root, osLogProjection: { _, _, _ in })
+        let secrets = InMemoryMCPSecretStore()
+        let store = MCPStore(logs: logs, storageRootURL: root, secretStore: secrets)
+        XCTAssertEqual(store.authorityState, .ready)
+
+        // First seed honors legacy isEnabled == false.
+        let seeded = store.seedBuiltInCuaDriverIfNeeded(defaults: defaults, preferenceFileURL: legacyPrefs)
+        XCTAssertEqual(seeded, false)
+        let cu = try XCTUnwrap(store.servers.first { $0.id == BuiltInComputerUseSkill.mcpServerID })
+        XCTAssertEqual(cu.command, "cua-driver")
+        XCTAssertEqual(cu.args, ["mcp"])
+        XCTAssertFalse(cu.enabled)
+
+        // Deleting cua-driver must NOT re-seed on subsequent launch.
+        try store.delete(id: BuiltInComputerUseSkill.mcpServerID)
+        XCTAssertNil(store.servers.first { $0.id == BuiltInComputerUseSkill.mcpServerID })
+        XCTAssertNil(store.seedBuiltInCuaDriverIfNeeded(defaults: defaults, preferenceFileURL: legacyPrefs))
+        XCTAssertNil(store.servers.first { $0.id == BuiltInComputerUseSkill.mcpServerID })
+
+        // Pre-existing cua-driver is never overwritten.
+        let suiteName2 = "limare.test.cu-seed-existing.\(UUID().uuidString)"
+        let defaults2 = try XCTUnwrap(UserDefaults(suiteName: suiteName2))
+        defer { defaults2.removePersistentDomain(forName: suiteName2) }
+        let custom = MCPServerConfig(id: BuiltInComputerUseSkill.mcpServerID, enabled: true, command: "/custom/cua-driver", args: ["mcp"])
+        try store.addOrUpdate(custom)
+        XCTAssertNil(store.seedBuiltInCuaDriverIfNeeded(defaults: defaults2, preferenceFileURL: legacyPrefs))
+        XCTAssertEqual(store.servers.first { $0.id == BuiltInComputerUseSkill.mcpServerID }?.command, "/custom/cua-driver")
+    }
+
+    func testToolMechanicalTerminalFactDecodesLegacyComputerUseJSON() throws {
+        let json = #"{"computerUse":{"transientReleaseOutcome":{"released":{}},"actionKind":"move_cursor","osEventStarted":false,"status":"failed"}}"#
+        let decoded = try JSONDecoder().decode(ToolMechanicalTerminalFact.self, from: Data(json.utf8))
+        guard case .computerUse(let status, let actionKind, let osEventStarted, let release) = decoded else {
+            return XCTFail("Expected .computerUse fact")
+        }
+        XCTAssertEqual(status, "failed")
+        XCTAssertEqual(actionKind, "move_cursor")
+        XCTAssertFalse(osEventStarted)
+        XCTAssertEqual(release, .released)
+
+        let jsonFailedRelease = #"{"computerUse":{"transientReleaseOutcome":{"failed":{"_0":"timeout"}},"actionKind":"click","osEventStarted":true,"status":"dispatched"}}"#
+        let decoded2 = try JSONDecoder().decode(ToolMechanicalTerminalFact.self, from: Data(jsonFailedRelease.utf8))
+        guard case .computerUse(let s2, let a2, let started2, let r2) = decoded2 else {
+            return XCTFail("Expected .computerUse fact")
+        }
+        XCTAssertEqual(s2, "dispatched")
+        XCTAssertEqual(a2, "click")
+        XCTAssertTrue(started2)
+        XCTAssertEqual(r2, .failed("timeout"))
+    }
+
+    func testCompactionPromptStatesCharacterLimitAndFallbackPreservesPreviousSummary() {
+        XCTAssertTrue(ContextCompactionSourceBuilder.systemPrompt.contains("\(ContextLifecycle.maximumSummaryCharacters)"))
+
+        let previousSummary = """
+        ### Goals & Context
+        KEEP_THIS_PREVIOUS_SUMMARY_ANCHOR
+        Users are refactoring Yours workout tracker.
+        """
+        var messages: [ChatMessage] = []
+        for idx in 0..<80 {
+            let payload = String(repeating: "x", count: 230)
+            let call = ToolCallRecord(
+                providerCallID: "read-\(idx)",
+                name: "file_read",
+                input: "{\"path\":\"file_\(idx).ts\"}",
+                state: .completed,
+                output: "line1 \(payload)"
+            )
+            messages.append(ChatMessage(role: .assistant, content: "", toolCalls: [call]))
+        }
+        let summary = ContextLifecycle.summarize(previous: previousSummary, messages: messages)
+        XCTAssertLessThanOrEqual(summary.count, ContextLifecycle.maximumSummaryCharacters)
+        XCTAssertTrue(summary.contains("KEEP_THIS_PREVIOUS_SUMMARY_ANCHOR"))
+        XCTAssertTrue(summary.hasPrefix("### Goals & Context"))
+        XCTAssertFalse(summary.hasPrefix("e_read"))
     }
 }
 

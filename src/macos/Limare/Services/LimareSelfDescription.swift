@@ -8,8 +8,7 @@ import Foundation
 enum LimareSelfDescription {
     struct Facts: Sendable, Equatable {
         var permissionMode: PermissionMode
-        var computerUse: ComputerUseCapabilityStatus
-        var computerUseToolAvailable: Bool
+        var computerUseAvailable = false
         var browserAvailable: Bool
         var delegationAvailable: Bool
         var modelUseAvailable: Bool
@@ -35,11 +34,13 @@ enum LimareSelfDescription {
         if facts.askUserQuestionAvailable {
             lines.append("- ask_user_question shows the user a card of choices and waits for their decision; use it at real forks, not for permission or secrets.")
         }
-        lines.append("- Extensions (Settings → Extensions): Skills (~/.limare/skills/ or ~/.agents/skills/), MCP servers, Hooks (~/.codex/hooks.json or imported) and Computer Use appear as Extension Cards. When asked to connect or integrate an external tool, read and follow the extension-card-builder skill.")
+        lines.append("- Extensions (Settings → Extensions): Skills (~/.limare/skills/ or ~/.agents/skills/), MCP servers, Hooks (~/.codex/hooks.json or imported) and the built-in Computer Use extension appear as Extension Cards. When asked to connect or integrate an external tool, read and follow the extension-card-builder skill.")
         if facts.browserAvailable {
             lines.append("- browser_use drives Limare's per-conversation browser; for a login, ask the user to sign in in that tab.")
         }
-        lines.append("- Computer Use (operating other Mac apps): " + computerUseLine(facts))
+        lines.append("- Computer Use (operating other Mac apps): " + (facts.computerUseAvailable
+            ? "available via the built-in Computer Use extension card (`cua-driver` MCP tools loaded on demand with tool_search; read the Computer Use skill for guidance and updates)."
+            : "disabled or not connected; the user can turn on the Computer Use card in Settings → Extensions."))
         if facts.modelUseAvailable {
             lines.append("- model_use asks another model; providers and groups are in Settings → Providers and Model Groups.")
         }
@@ -55,22 +56,5 @@ enum LimareSelfDescription {
         mode == .fullAccess
             ? "In Full access it runs outside the sandbox with the user's own rights: it writes anywhere, opens apps and URLs (`open` a local server's address to show the user a page in their browser), uses AppleScript, and runs tools that sandbox themselves, such as swift build and xcodebuild."
             : "It runs in a sandbox: it reads files, uses the network and can serve on local ports, but writes only to its working folder and temp, cannot open apps or URLs or use AppleScript, and cannot touch Limare's own data. For more, set sandbox_permissions \"require_escalated\" with a justification, which asks for approval and runs that command outside the sandbox. The file tools also work outside the working folder."
-    }
-
-    private static func computerUseLine(_ facts: Facts) -> String {
-        switch facts.computerUse {
-        case .disabled:
-            return "off; the user turns it on in Settings → Extensions (or General)."
-        case .needsScreenRecording:
-            return "needs macOS Screen Recording permission: System Settings → Privacy & Security → Screen Recording."
-        case .needsAccessibility:
-            return "needs macOS Accessibility permission: System Settings → Privacy & Security → Accessibility."
-        case .runtimeUnavailable:
-            return "unavailable in this build."
-        case .ready:
-            return facts.computerUseToolAvailable
-                ? "available here as computer_use."
-                : "on, but not offered to this request (another conversation may be using it); it is offered again with the user's next message. There is no per-conversation switch."
-        }
     }
 }

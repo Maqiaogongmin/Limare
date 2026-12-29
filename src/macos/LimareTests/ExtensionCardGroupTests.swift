@@ -12,7 +12,7 @@ final class ExtensionCardGroupTests: XCTestCase {
     ) -> ExtensionCardItem {
         ExtensionCardItem(
             id: id,
-            origin: id == ExtensionGroupStore.builtInComputerUseCardID ? .builtInComputerUse : .skill(id: id),
+            origin: .skill(id: id == ExtensionGroupStore.builtInComputerUseCardID ? BuiltInComputerUseSkill.skillID : id),
             title: title,
             subtitle: title,
             description: "",
@@ -123,6 +123,27 @@ final class ExtensionCardGroupTests: XCTestCase {
         XCTAssertEqual(migratedStore.groups[1].name, "Coding")
     }
 
+    func testMigratesLegacyBuiltInComputerUseCardIDWithoutDuplicates() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("limare-ext-cu-migrate-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+
+        let payload = ExtensionGroupsPayload(
+            groups: [
+                ExtensionCustomGroup(
+                    id: ExtensionGroupStore.builtInPresetGroupID,
+                    name: "Built-in",
+                    cardIDs: ["builtin:computer-use", "skill:computer-use", "skill:other"]
+                )
+            ],
+            hasSeededBuiltInGroup: true
+        )
+        try JSONEncoder().encode(payload).write(to: root.appendingPathComponent("extension_groups_v1.json"))
+
+        let store = ExtensionGroupStore(storageRootURL: root)
+        XCTAssertEqual(store.groups[0].cardIDs, [ExtensionGroupStore.builtInComputerUseCardID, "skill:other"])
+    }
+
     func testBuildSectionsHandlesFlatCustomUngroupedAndFiltering() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("limare-ext-sections-\(UUID())")
         defer { try? FileManager.default.removeItem(at: root) }
@@ -189,5 +210,35 @@ final class ExtensionCardGroupTests: XCTestCase {
 
         let byDate = ExtensionCardItem.sorted([alpha, beta, gamma], by: .dateAdded)
         XCTAssertEqual(byDate.map(\.id), ["beta", "gamma", "alpha"])
+    }
+
+    func testUngroupedCollapsePersistsAndLegacyPayloadDefaultsFalse() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("limare-ext-ungrouped-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+
+        // Legacy payload without `isUngroupedCollapsed` decodes cleanly as false.
+        let legacyJSON = """
+        {
+          "groups": [],
+          "hasSeededBuiltInGroup": true
+        }
+        """
+        try Data(legacyJSON.utf8).write(to: root.appendingPathComponent("extension_groups_v1.json"))
+
+        let store = ExtensionGroupStore(storageRootURL: root)
+        XCTAssertFalse(store.isUngroupedCollapsed)
+
+        store.toggleUngroupedCollapsed()
+        XCTAssertTrue(store.isUngroupedCollapsed)
+
+        let reloadedCollapsed = ExtensionGroupStore(storageRootURL: root)
+        XCTAssertTrue(reloadedCollapsed.isUngroupedCollapsed)
+
+        reloadedCollapsed.setUngroupedCollapsed(false)
+        XCTAssertFalse(reloadedCollapsed.isUngroupedCollapsed)
+
+        let reloadedExpanded = ExtensionGroupStore(storageRootURL: root)
+        XCTAssertFalse(reloadedExpanded.isUngroupedCollapsed)
     }
 }

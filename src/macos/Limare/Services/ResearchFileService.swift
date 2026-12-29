@@ -27,6 +27,7 @@ public struct ResearchFileService: Sendable {
     public static let maxAllowedEntries = 500
     public static let defaultMaxSearchResults = 100
     public static let maxAllowedSearchResults = 100
+    public static let maxAllowedContextLines = 20
     public static let defaultMaxMatchesPerFile = 20
     public static let defaultMaxSearchOutputBytes = 24_576
     public static let maxContentSearchFileBytes = 1_048_576 // 1MB
@@ -207,7 +208,7 @@ public struct ResearchFileService: Sendable {
             throw ResearchFileError.searchError("Invalid mode '\(mode)'. Supported modes: content, files_with_matches, count, name.")
         }
         let searchContent = (normalizedMode != "name")
-        let effectiveContextLines = min(max(contextLines, 0), 5)
+        let effectiveContextLines = min(max(contextLines, 0), Self.maxAllowedContextLines)
         let trimmedGlob = glob?.trimmingCharacters(in: .whitespacesAndNewlines)
         let globFilter = (trimmedGlob?.isEmpty == false) ? trimmedGlob : nil
         let gitIgnore = GitIgnoreMatcher.load(from: workspaceURL)

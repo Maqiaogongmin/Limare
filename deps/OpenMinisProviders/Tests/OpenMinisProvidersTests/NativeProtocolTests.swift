@@ -280,4 +280,107 @@ final class NativeProtocolTests: XCTestCase {
         XCTAssertFalse(geminiText.contains(marker))
         XCTAssertEqual(geminiText, "Static base prompt\n\nDynamic workspace tail")
     }
+
+    func testGemini3ParallelToolCallsKeepAllStructuredPartsAndMergeResponses() throws {
+        let decoder = NativeStreamDecoder(protocol: .geminiNative)
+        let events = try decoder.parseLine("data: {\"candidates\":[{\"content\":{\"parts\":[{\"functionCall\":{\"name\":\"file_read\",\"args\":{\"path\":\"A.swift\"}},\"thoughtSignature\":\"sig-first-only\"},{\"functionCall\":{\"name\":\"file_read\",\"args\":{\"path\":\"B.swift\"}}}]},\"finishReason\":\"STOP\"}]}")
+        let metadata = try XCTUnwrap(events.compactMap { if case .metadata(let d) = $0 { return d }; return nil }.first)
+        let ids = events.compactMap { if case .tool(_, let id, _, _) = $0 { return id }; return nil }
+        XCTAssertEqual(ids.count, 2)
+
+        let messages: [[String: Any]] = [
+            ["role": "user", "content": "Read A and B."],
+            [
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    ["id": ids[0], "type": "function", "function": ["name": "file_read", "arguments": "{\"path\":\"A.swift\"}"]],
+                    ["id": ids[1], "type": "function", "function": ["name": "file_read", "arguments": "{\"path\":\"B.swift\"}"]],
+                ],
+            ],
+            ["role": "tool", "tool_call_id": ids[0], "content": "contents of A"],
+            ["role": "tool", "tool_call_id": ids[1], "content": ""],
+        ]
+        let messagesJSON = try JSONSerialization.data(withJSONObject: messages)
+        let toolsJSON = try JSONSerialization.data(withJSONObject: [[
+            "type": "function",
+            "function": [
+                "name": "file_read",
+                "description": "Read a file",
+                "parameters": ["type": "object", "properties": ["path": ["type": "string"]], "required": ["path"]],
+            ],
+        ]])
+        let req = try NativeWireCodec.request(
+            protocol: .geminiNative,
+            baseURL: "https://generativelanguage.googleapis.com/v1beta",
+            appendV1: false,
+            apiKey: "fixture",
+            modelID: "gemini-3-pro-preview",
+            messagesJSON: messagesJSON,
+            toolsJSON: toolsJSON,
+            maxTokens: 4096,
+            thinking: "high",
+            supportsReasoning: true,
+            effortValues: ["low", "high"],
+            continuationJSON: metadata
+        )
+        let body = try JSONSerialization.jsonObject(with: req.httpBody!) as! [String: Any]
+        let contents = try XCTUnwrap(body["contents"] as? [[String: Any]])
+        XCTAssertEqual(contents.count, 3, "Parallel functionResponses must merge into one user turn")
+        let modelParts = try XCTUnwrap(contents[1]["parts"] as? [[String: Any]])
+        XCTAssertEqual(modelParts.count, 2)
+        XCTAssertNotNil(modelParts[0]["functionCall"])
+        XCTAssertEqual(modelParts[0]["thoughtSignature"] as? String, "sig-first-only")
+        XCTAssertNotNil(modelParts[1]["functionCall"], "Second parallel call must remain structured")
+        XCTAssertNil(modelParts[1]["thoughtSignature"])
+
+        let responseParts = try XCTUnwrap(contents[2]["parts"] as? [[String: Any]])
+        XCTAssertEqual(contents[2]["role"] as? String, "user")
+        XCTAssertEqual(responseParts.count, 2, "Both tool results (including empty content) must be preserved in one user turn")
+        XCTAssertNotNil(responseParts[0]["functionResponse"])
+        XCTAssertNotNil(responseParts[1]["functionResponse"])
+    }
+
+    func testHistoricalEmptyAndMalformedToolArgumentsDoNotBrickNativeReplay() throws {
+        let messages: [[String: Any]] = [
+            ["role": "user", "content": "Run tools."],
+            [
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    ["id": "call_empty", "type": "function", "function": ["name": "file_list", "arguments": ""]],
+                    ["id": "call_bad", "type": "function", "function": ["name": "file_read", "arguments": "{\"path\":\"/tmp/unterminated"]],
+                ],
+            ],
+            ["role": "tool", "tool_call_id": "call_empty", "content": "ok"],
+            ["role": "tool", "tool_call_id": "call_bad", "content": "Tool call arguments are malformed"],
+        ]
+        let messagesJSON = try JSONSerialization.data(withJSONObject: messages)
+        let toolsJSON = try JSONSerialization.data(withJSONObject: [[
+            "type": "function",
+            "function": [
+                "name": "file_list",
+                "description": "List files",
+                "parameters": ["type": "object", "properties": [:], "required": []],
+            ],
+        ]])
+        let anthropic = try NativeWireCodec.request(
+            protocol: .anthropicMessages,
+            baseURL: "https://api.anthropic.com",
+            appendV1: true,
+            apiKey: "fixture",
+            modelID: "claude-sonnet-4-6",
+            messagesJSON: messagesJSON,
+            toolsJSON: toolsJSON,
+            maxTokens: 4096,
+            thinking: "off",
+            supportsReasoning: false,
+            effortValues: nil
+        )
+        let body = try JSONSerialization.jsonObject(with: anthropic.httpBody!) as! [String: Any]
+        let wireMessages = try XCTUnwrap(body["messages"] as? [[String: Any]])
+        let assistantBlocks = try XCTUnwrap(wireMessages[1]["content"] as? [[String: Any]])
+        XCTAssertEqual((assistantBlocks[0]["input"] as? [String: Any])?.isEmpty, true)
+        XCTAssertEqual((assistantBlocks[1]["input"] as? [String: Any])?["_raw"] as? String, "{\"path\":\"/tmp/unterminated")
+    }
 }

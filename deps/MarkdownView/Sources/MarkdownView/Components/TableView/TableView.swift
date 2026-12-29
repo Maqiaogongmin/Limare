@@ -96,6 +96,11 @@ final class TableView: PlatformView {
     private(set) var theme: MarkdownTheme = .default
     weak var textSelectionDelegate: TextLabelViewDelegate?
     var linkHandler: ((LinkPayload, NSRange, CGPoint) -> Void)?
+    #if canImport(AppKit)
+        var linkMenuHandler: ((LinkPayload) -> NSMenu?)? {
+            didSet { cellManager.linkMenuHandler = linkMenuHandler }
+        }
+    #endif
     /// Opens the full table. Unset, the table presents it in a sheet.
     var expandHandler: ((TableView) -> Void)?
     /// Told after a sort changed what the table draws.

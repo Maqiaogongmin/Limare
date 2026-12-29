@@ -256,14 +256,19 @@ final class AnthropicAgentProvider {
                     }
                     return .toolResult(safeId, content, isError: isError)
                 case .imageData(let data, let mimeType, _):
-                    let finalData = Self.downscaleForAnthropic(data) ?? data
+                    let downscaled = Self.downscaleForAnthropic(data)
+                    let finalData = downscaled ?? data
                     let base64 = finalData.base64EncodedString()
                     let mediaType: MessageParameter.Message.Content.ImageSource.MediaType
-                    switch mimeType {
-                    case "image/png": mediaType = .png
-                    case "image/gif": mediaType = .gif
-                    case "image/webp": mediaType = .webp
-                    default: mediaType = .jpeg
+                    if downscaled != nil {
+                        mediaType = .jpeg
+                    } else {
+                        switch mimeType {
+                        case "image/png": mediaType = .png
+                        case "image/gif": mediaType = .gif
+                        case "image/webp": mediaType = .webp
+                        default: mediaType = .jpeg
+                        }
                     }
                     return .image(.init(type: .base64, mediaType: mediaType, data: base64))
                 }

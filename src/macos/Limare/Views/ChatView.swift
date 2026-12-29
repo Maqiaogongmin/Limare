@@ -79,6 +79,11 @@ struct ChatView: View {
             appState.openMessageLink(url, inDefaultBrowser: commandHeld)
             return .handled
         })
+        .environment(
+            \.markdownWorkspaceURL,
+            window.conversationID.map { appState.conversations.effectiveWorkingDirectory(for: $0) }
+                ?? appState.workspace.url
+        )
         .toolbar { chatToolbar }
         // No band or rule under the title bar; the canvas and the sidebar run up under it.
         // The transcript is clipped below it instead (`conversationContent`).
@@ -267,13 +272,7 @@ struct ChatView: View {
                 // Eased in (opacity ≈ t²): a line half inside the fade stays near invisible
                 // until it is almost clear of it, instead of showing its lower half.
                 LinearGradient(
-                    stops: [
-                        .init(color: .black.opacity(0), location: 0),
-                        .init(color: .black.opacity(0.06), location: 0.25),
-                        .init(color: .black.opacity(0.25), location: 0.5),
-                        .init(color: .black.opacity(0.56), location: 0.75),
-                        .init(color: .black, location: 1),
-                    ],
+                    stops: AppLayout.scrollEdgeFadeStops(color: .black),
                     startPoint: .top,
                     endPoint: .bottom
                 )

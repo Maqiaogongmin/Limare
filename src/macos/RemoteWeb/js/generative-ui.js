@@ -189,8 +189,9 @@ export class GenerativeSurface {
         }
       }
     } else {
+      const childCtx = element.type === 'ListItem' ? { ...ctx, isAccessory: true } : ctx;
       for (const child of Array.isArray(element.children) ? element.children : []) {
-        const built = this.element(child, ctx, nextAncestors, budget, depth + 1);
+        const built = this.element(child, childCtx, nextAncestors, budget, depth + 1);
         if (built) children.push(built);
       }
     }
@@ -260,10 +261,14 @@ export class GenerativeSurface {
     if (type === 'Badge') return h('span', { class: `gen-badge gen-variant-${['secondary', 'success', 'warning', 'destructive', 'outline'].includes(props.variant) ? props.variant : 'default'}` }, text(props.text));
     if (type === 'Alert') return h('div', { class: `gen-alert gen-alert-${['success', 'warning', 'error'].includes(props.type) ? props.type : 'info'}`, role: 'note' }, h('strong', {}, text(props.title)), props.message ? h('div', {}, text(props.message)) : null);
     if (type === 'List') return h('div', { class: 'gen-list' }, props.title ? h('div', { class: 'gen-list-title' }, text(props.title)) : null, ...children);
-    if (type === 'ListItem') return h('div', { class: `gen-list-item${tint}` }, symbol(props.icon), h('div', { class: 'gen-list-text' }, h('div', {}, text(props.title)), props.subtitle ? h('div', { class: 'gen-muted' }, text(props.subtitle)) : null), props.trailing ? h('span', { class: 'gen-muted' }, text(props.trailing)) : null, ...children);
+    if (type === 'ListItem') {
+      return h('div', { class: `gen-list-item${tint}` }, symbol(props.icon), h('div', { class: 'gen-list-text' }, h('div', {}, text(props.title)), props.subtitle ? h('div', { class: 'gen-muted' }, text(props.subtitle)) : null), props.trailing ? h('span', { class: 'gen-muted' }, text(props.trailing)) : null, ...children);
+    }
     if (type === 'Progress') {
       const max = Number(props.max) > 0 ? Number(props.max) : 100, value = Math.max(0, Math.min(max, Number(props.value) || 0));
-      return h('div', { class: `gen-progress${tint}` }, props.label ? h('div', {}, text(props.label)) : null, h('progress', { value, max, 'aria-label': text(props.label) || t('Progress') }));
+      const percent = `${Math.round((value / max) * 100)}%`;
+      const head = h('div', { class: 'gen-progress-head' }, props.label ? h('span', {}, text(props.label)) : h('span'), h('span', { class: 'gen-muted' }, percent));
+      return h('div', { class: `gen-progress${tint}` }, head, h('progress', { value, max, 'aria-label': text(props.label) || t('Progress') }));
     }
     if (type === 'Separator' || type === 'Divider') return h('hr', { class: 'gen-separator' });
     if (type === 'Button') return h('button', { type: 'button', dataset: { genKey: key }, class: `gen-button${props.variant === 'primary' ? ' primary' : props.variant === 'danger' ? ' danger' : ''}`, disabled: !!props.disabled, onclick: () => this.emit(element, 'press', ctx) }, symbol(props.icon), text(props.label || props.text));
@@ -272,6 +277,7 @@ export class GenerativeSurface {
       const control = h('input', { type: 'checkbox', role: 'switch', dataset: { genKey: key }, 'aria-label': text(props.label) });
       control.checked = checked;
       control.addEventListener('change', () => { if (bound) this.write(bound, control.checked); else this.localSwitches.set(key, control.checked); this.emit(element, 'change', ctx); });
+      if (ctx.isAccessory) return h('span', { class: 'gen-switch gen-switch-accessory' }, control);
       return h('label', { class: 'gen-switch' }, h('span', { class: 'gen-switch-label' }, h('span', {}, text(props.label)), props.description ? h('span', { class: 'gen-muted' }, text(props.description)) : null), control);
     }
     if (type === 'BarChart' || type === 'LineChart') return chart(type, props);

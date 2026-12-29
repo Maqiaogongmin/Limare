@@ -195,18 +195,14 @@ struct GitReviewService: Sendable {
             var writePaths: [String] = []
             var otherPaths: [String] = []
             for message in record.messages.reversed() {
-                for call in message.toolCalls.reversed() {
-                    let name = call.name
-                    if name == "file_write" || name.hasSuffix("file_write") ||
-                       name == "file_edit" || name.hasSuffix("file_edit") {
-                        if let raw = ToolCallFileTargetResolver.extractPath(from: call) {
-                            writePaths.append(raw)
+                for call in message.toolCalls.reversed() where call.state == .completed {
+                    if let touched = ToolCallFileTargetResolver.touchedFile(from: call) {
+                        if touched.isWrite {
+                            writePaths.append(touched.path)
+                        } else {
+                            otherPaths.append(touched.path)
                         }
-                    } else if name == "file_read" || name.hasSuffix("file_read") {
-                        if let raw = ToolCallFileTargetResolver.extractPath(from: call) {
-                            otherPaths.append(raw)
-                        }
-                    } else if name == "shell_execute" || name.hasSuffix("shell_execute"),
+                    } else if call.name == "shell_execute" || call.name.hasSuffix("shell_execute"),
                               !call.input.isEmpty,
                               let data = call.input.data(using: .utf8),
                               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],

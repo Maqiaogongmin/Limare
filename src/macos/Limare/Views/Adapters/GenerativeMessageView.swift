@@ -103,8 +103,18 @@ enum GenerativeRegistries {
     static let animated = make(animated: true)
     static let reduced = make(animated: false)
     private static func make(animated: Bool) -> RendererRegistry<AnyView> {
-        var registry = NativeCatalog.registry(actions: [:], animatesAppearance: animated)
+        let registry = NativeCatalog.registry(actions: [:], animatesAppearance: animated)
         registry.components.removeValue(forKey: "Image")
+        if let metric = registry.components["Metric"] {
+            registry.components["Metric"] = ComponentDefinition { context in
+                AnyView(metric.render(context).accessibilityElement(children: .combine))
+            }
+        }
+        if let toggle = registry.components["Switch"] {
+            registry.components["Switch"] = ComponentDefinition { context in
+                AnyView(toggle.render(context).accessibilityElement(children: .combine))
+            }
+        }
         return registry
     }
 }

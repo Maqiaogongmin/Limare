@@ -14,6 +14,9 @@ struct TableSheetContent {
     let columnAlignments: [RawTableColumnAlignment]
     let theme: MarkdownTheme
     let linkHandler: ((LinkPayload, NSRange, CGPoint) -> Void)?
+    #if canImport(AppKit)
+        let linkMenuHandler: ((LinkPayload) -> NSMenu?)?
+    #endif
     /// Every row as Markdown, as Copy puts it on the pasteboard.
     let markdown: String
     /// Every row as CSV, as Download saves it.
@@ -25,6 +28,9 @@ struct TableSheetContent {
         columnAlignments = tableView.columnAlignments
         theme = tableView.currentTheme
         linkHandler = tableView.linkHandler
+        #if canImport(AppKit)
+            linkMenuHandler = tableView.linkMenuHandler
+        #endif
         markdown = tableView.markdown()
         csv = TableExport.csvData(rows: tableView.plainTextRows)
     }
@@ -56,6 +62,9 @@ struct TableSheetContent {
         tableView.setTheme(theme)
         tableView.setContents(contents, columnAlignments: columnAlignments)
         tableView.linkHandler = linkHandler
+        #if canImport(AppKit)
+            tableView.linkMenuHandler = linkMenuHandler
+        #endif
         return tableView
     }
 }

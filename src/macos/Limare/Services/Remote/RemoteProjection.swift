@@ -6,14 +6,34 @@ import Foundation
 enum RemoteProjection {
     static let toolInputLimit = 2_048
     static let toolOutputLimit = 4_096
+    static let subagentSummaryLimit = 400
+    static let queuedPreviewLimit = 160
 
-    /// What projecting a message's file cards needs from the owners.
+    /// What projecting a message's file cards and structured tool annotations needs from the owners.
     struct FileLookup {
         let conversationID: UUID
         /// An artifact of the conversation that can still be read: its name and size.
         let artifact: (UUID) -> (filename: String, byteCount: Int)?
         /// The existing workspace file a file tool call names.
         let toolCallTarget: (ToolCallRecord) -> URL?
+        /// Files changed by a tool call that did not succeed.
+        let changeNoticePaths: (ToolCallRecord) -> [String]
+        /// Pre-projected inline subagent task cards for a `delegate_task` call.
+        let subagentTasks: (ToolCallRecord) -> [RemoteSubagentTask]
+
+        init(
+            conversationID: UUID,
+            artifact: @escaping (UUID) -> (filename: String, byteCount: Int)?,
+            toolCallTarget: @escaping (ToolCallRecord) -> URL?,
+            changeNoticePaths: @escaping (ToolCallRecord) -> [String] = { _ in [] },
+            subagentTasks: @escaping (ToolCallRecord) -> [RemoteSubagentTask] = { _ in [] }
+        ) {
+            self.conversationID = conversationID
+            self.artifact = artifact
+            self.toolCallTarget = toolCallTarget
+            self.changeNoticePaths = changeNoticePaths
+            self.subagentTasks = subagentTasks
+        }
     }
 
     static func message(_ message: ChatMessage, files: FileLookup) -> RemoteMessage {
@@ -61,8 +81,64 @@ enum RemoteProjection {
             file: files.toolCallTarget(record).map {
                 let size = (try? $0.resourceValues(forKeys: [.fileSizeKey]).fileSize)
                 return file(.toolCall, id: record.id, filename: $0.lastPathComponent, byteCount: size, in: files.conversationID)
-            }
+            },
+            changedFilesOnFailure: files.changeNoticePaths(record),
+            answeredQuestions: answeredQuestions(record),
+            subagentTasks: files.subagentTasks(record)
         )
+    }
+
+    static func contextUsage(_ snapshot: ContextUsageSnapshot?) -> RemoteContextUsage? {
+        guard let presentation = ContextUsagePresenter.presentation(for: snapshot) else { return nil }
+        return RemoteContextUsage(
+            headline: presentation.headline,
+            detail: presentation.detail,
+            provenance: presentation.provenance,
+            source: presentation.source,
+            footnote: presentation.footnote,
+            notice: presentation.notice
+        )
+    }
+
+    static func answeredQuestions(_ record: ToolCallRecord) -> RemoteAnsweredQuestions? {
+        guard let resolution = record.questionResolution,
+              let questions = UserQuestionArguments.questions(from: record.input) else { return nil }
+        let items: [RemoteAnsweredQuestions.Item] = questions.enumerated().map { index, question in
+            if case .answered(let answers) = resolution, index < answers.count {
+                let answer = answers[index]
+                return RemoteAnsweredQuestions.Item(
+                    question: question.question,
+                    labels: answer.orderedLabels(for: question),
+                    otherText: answer.filledOtherText
+                )
+            }
+            return RemoteAnsweredQuestions.Item(question: question.question, labels: [], otherText: nil)
+        }
+        return RemoteAnsweredQuestions(items: items, statusText: AnsweredQuestionsView.statusText(resolution))
+    }
+
+    @MainActor
+    static func subagentTask(_ task: SubagentTask) -> RemoteSubagentTask {
+        let rawSummary = task.result?.summary.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let summary = rawSummary.isEmpty ? nil : truncated(rawSummary, limit: subagentSummaryLimit).text
+        return RemoteSubagentTask(
+            id: task.id,
+            title: task.title,
+            role: SubagentTaskPresentation.roleLabel(for: task.role),
+            status: task.status.rawValue,
+            statusLabel: SubagentTaskPresentation.statusLabel(for: task),
+            summary: summary,
+            failure: task.failure
+        )
+    }
+
+    static func planItems(_ items: [ToolCallDetail.PlanItem]) -> [RemotePlanItem] {
+        items.map { RemotePlanItem(step: $0.step, status: $0.status.rawValue) }
+    }
+
+    static func queuedPreview(_ content: String?) -> String? {
+        let trimmed = content?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return trimmed.isEmpty ? nil : truncated(trimmed, limit: queuedPreviewLimit).text
     }
 
     static func file(_ source: RemoteFile.Source, id: UUID, filename: String, byteCount: Int?, in conversationID: UUID) -> RemoteFile {
@@ -125,7 +201,15 @@ enum RemoteProjection {
         )
     }
 
-    static func runState(_ run: ConversationRun?, isPausing: Bool, statusText: String?, queuedCount: Int, queueHeld: Bool) -> RemoteRunState {
+    static func runState(
+        _ run: ConversationRun?,
+        isPausing: Bool,
+        statusText: String?,
+        queuedCount: Int,
+        queueHeld: Bool,
+        queuedPreview: String? = nil,
+        planItems: [RemotePlanItem] = []
+    ) -> RemoteRunState {
         RemoteRunState(
             run: run.map {
                 RemoteRun(
@@ -138,7 +222,9 @@ enum RemoteProjection {
                 )
             },
             queuedCount: queuedCount,
-            queueHeld: queueHeld
+            queueHeld: queueHeld,
+            queuedPreview: queuedPreview,
+            planItems: planItems
         )
     }
 
@@ -169,26 +255,9 @@ enum RemoteProjection {
             requestsNetwork: pending.requestsNetwork,
             isHighRisk: pending.isHighRisk,
             appName: nil,
-            bundleID: nil
-        )
-    }
-
-    static func approval(_ pending: ComputerUseAppApprovalPending, conversationTitle: String?) -> RemoteApproval {
-        RemoteApproval(
-            kind: .app,
-            id: pending.id,
-            conversationID: pending.conversationID,
-            conversationTitle: conversationTitle,
-            toolName: nil,
-            summary: nil,
-            reason: nil,
-            command: nil,
-            affectedPaths: [],
-            environmentKeys: [],
-            requestsNetwork: false,
-            isHighRisk: false,
-            appName: pending.appLocalizedName,
-            bundleID: pending.bundleID
+            bundleID: nil,
+            canRememberMCPTool: pending.mcpTool != nil,
+            browserSite: pending.browserSite
         )
     }
 

@@ -7,6 +7,12 @@ import Observation
 @MainActor
 @Observable
 final class WindowSession: Identifiable {
+    struct MessageJumpRequest: Equatable {
+        let conversationID: UUID
+        let messageID: UUID
+        let token = UUID()
+    }
+
     /// The scene every Limare window belongs to.
     static let sceneID = "conversation"
 
@@ -17,6 +23,8 @@ final class WindowSession: Identifiable {
     /// The Changes surface: Git's view of the working directory and the review comments on it.
     let changes: GitReviewStore
     var screen: AppScreen = .chat
+    /// Pending scroll target after opening a full-text search hit.
+    var pendingMessageJump: MessageJumpRequest? = nil
     /// The scheduled-task manager's selection, editor and error, shared by its two columns.
     let scheduledPanel = ScheduledPanelState()
     /// Bumped by the Focus Composer command; the composer makes its editor first responder.
@@ -88,7 +96,6 @@ final class WindowSession: Identifiable {
             if let playing = app.voiceOutput.state.activeMessageID, chat.messages.contains(where: { $0.id == playing }) {
                 app.voiceOutput.stop()
             }
-            app.conversationRuns.resetForConversationBoundary(leaving: leaving)
             selectedSubagentTaskID = nil
         }
         chat.loadConversation(record)

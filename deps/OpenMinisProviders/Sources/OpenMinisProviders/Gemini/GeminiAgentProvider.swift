@@ -16,19 +16,22 @@ final class GeminiAgentProvider {
             }
         }
 
-        // Gemini 3.x requires thoughtSignature on every functionCall when thinking
-        // is enabled. Collect IDs of unsigned tool calls so we can convert them
-        // (and their paired functionResponses) to text summaries instead.
+        // Gemini 3.x puts thoughtSignature on the first functionCall part of a
+        // parallel tool-calling turn (subsequent parallel calls in the same turn
+        // intentionally omit it). Evaluate signature validity per turn so signed
+        // parallel batches keep all structured functionCalls and functionResponses.
         let requiresSig = model.id.lowercased().contains("gemini-3")
         var unsignedToolCallIds: Set<String> = []
         if requiresSig {
             for msg in messages {
-                for part in msg.parts {
-                    if case .toolUse(let id, _, _) = part {
-                        if toolCallMetadataMap[id]?.thoughtSignature == nil {
-                            unsignedToolCallIds.insert(id)
-                        }
-                    }
+                let turnToolUseIds = msg.parts.compactMap { part -> String? in
+                    if case .toolUse(let id, _, _) = part { return id }
+                    return nil
+                }
+                guard !turnToolUseIds.isEmpty else { continue }
+                let turnHasSignature = turnToolUseIds.contains { toolCallMetadataMap[$0]?.thoughtSignature != nil }
+                if !turnHasSignature {
+                    unsignedToolCallIds.formUnion(turnToolUseIds)
                 }
             }
             if !unsignedToolCallIds.isEmpty {
@@ -36,9 +39,14 @@ final class GeminiAgentProvider {
             }
         }
 
-        return messages.map { msg in
+        var result: [[String: Any]] = []
+        var lastWasFunctionResponseTurn = false
+
+        for msg in messages {
             let role = msg.role == .user ? "user" : "model"
             var parts: [[String: Any]] = []
+            var hasFunctionResponse = false
+            var hasNonToolUserPart = false
 
             for part in msg.parts {
                 switch part {
@@ -49,6 +57,7 @@ final class GeminiAgentProvider {
                     // fallback below covers a turn whose only content was empty.
                     if !text.isEmpty {
                         parts.append(GeminiWireFormat.textPart(text))
+                        hasNonToolUserPart = true
                     }
 
                 case .toolUse(let id, let name, let input):
@@ -77,6 +86,7 @@ final class GeminiAgentProvider {
                             let mime = imageMimeType ?? "image/jpeg"
                             parts.append(["inlineData": ["mimeType": mime, "data": data.base64EncodedString()]])
                         }
+                        hasNonToolUserPart = true
                     } else {
                         // [T-gemini-empty-part-oneof-400] Never ship an empty
                         // result string into the functionResponse payload.
@@ -88,11 +98,13 @@ final class GeminiAgentProvider {
                             let mime = imageMimeType ?? "image/jpeg"
                             parts.append(["inlineData": ["mimeType": mime, "data": data.base64EncodedString()]])
                         }
+                        hasFunctionResponse = true
                     }
 
                 case .imageData(let data, let mimeType, _):
                     let base64 = data.base64EncodedString()
                     parts.append(["inlineData": ["mimeType": mimeType, "data": base64]])
+                    hasNonToolUserPart = true
                 }
             }
 
@@ -100,8 +112,18 @@ final class GeminiAgentProvider {
                 parts.append(["text": "(empty)"])
             }
 
-            return ["role": role, "parts": parts]
+            let isFunctionResponseTurn = role == "user" && hasFunctionResponse && !hasNonToolUserPart
+            if isFunctionResponseTurn, lastWasFunctionResponseTurn, var last = result.last,
+               var lastParts = last["parts"] as? [[String: Any]] {
+                lastParts.append(contentsOf: parts)
+                last["parts"] = lastParts
+                result[result.count - 1] = last
+            } else {
+                result.append(["role": role, "parts": parts])
+                lastWasFunctionResponseTurn = isFunctionResponseTurn
+            }
         }
+        return result
     }
     func convertTools(_ tools: [AgentToolDefinition]) -> [[String: Any]] {
         tools.map { tool in

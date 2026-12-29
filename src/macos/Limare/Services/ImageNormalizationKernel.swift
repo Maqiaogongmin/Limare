@@ -37,7 +37,7 @@ public enum ImageNormalizationKernel {
               CGImageSourceGetCount(source) > 0,
               let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
                 kCGImageSourceCreateThumbnailFromImageAlways: true,
-                kCGImageSourceThumbnailMaxPixelSize: 1
+                kCGImageSourceThumbnailMaxPixelSize: 64
               ] as CFDictionary) else {
             throw AttachmentStoreError.invalidImageData
         }

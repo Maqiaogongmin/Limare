@@ -155,12 +155,77 @@ actor MCPConnection {
     /// install folder, caches or config and from sandboxing itself. It gets its own process group, a
     /// filtered environment plus its configured (resolved) variables, and the workspace as its
     /// working directory.
+    struct ResolvedStdioLaunch: Equatable, Sendable {
+        let command: String
+        let args: [String]
+    }
+
+    /// Resolves `cua-driver` so externally installed/updated builds are preferred while the
+    /// bundled helper remains an out-of-the-box fallback.
+    nonisolated static func resolveStdioLaunch(
+        command: String,
+        args: [String],
+        loginPATH: String?,
+        bundleURL: URL = Bundle.main.bundleURL,
+        externalAppBinaryPath: String = BuiltInComputerUseSkill.externalAppBinaryPath,
+        isExecutable: (String) -> Bool = { FileManager.default.isExecutableFile(atPath: $0) }
+    ) -> ResolvedStdioLaunch {
+        guard command == BuiltInComputerUseSkill.mcpServerID else {
+            return ResolvedStdioLaunch(command: command, args: args)
+        }
+
+        // Priority 1: Official external CuaDriver.app
+        if isExecutable(externalAppBinaryPath) {
+            return ResolvedStdioLaunch(command: externalAppBinaryPath, args: args)
+        }
+
+        // Priority 2: External cua-driver on login PATH (excluding this app bundle)
+        let bundlePrefix = bundleURL.standardizedFileURL.path
+        if let loginPATH {
+            for rawDir in loginPATH.split(separator: ":") {
+                let dir = String(rawDir).trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !dir.isEmpty else { continue }
+                let candidateURL = URL(fileURLWithPath: dir, isDirectory: true)
+                    .appendingPathComponent(BuiltInComputerUseSkill.mcpServerID)
+                    .standardizedFileURL
+                let candidatePath = candidateURL.path
+                if candidatePath == bundlePrefix || candidatePath.hasPrefix(bundlePrefix + "/") {
+                    continue
+                }
+                if isExecutable(candidatePath) {
+                    return ResolvedStdioLaunch(command: candidatePath, args: args)
+                }
+            }
+        }
+
+        // Priority 3: Bundled fallback binary inside Contents/Helpers/cua-driver
+        let bundledPath = bundleURL
+            .appendingPathComponent(BuiltInComputerUseSkill.bundledHelperRelativePath)
+            .standardizedFileURL.path
+        if isExecutable(bundledPath) {
+            var effectiveArgs = args
+            if effectiveArgs.first == "mcp",
+               !effectiveArgs.contains("--direct"),
+               !effectiveArgs.contains("--socket") {
+                effectiveArgs.append("--direct")
+            }
+            return ResolvedStdioLaunch(command: bundledPath, args: effectiveArgs)
+        }
+
+        return ResolvedStdioLaunch(command: command, args: args)
+    }
+
     private func spawn(loginPATH: String?) throws -> MCPChildProcess {
         guard let command = config.command?.trimmingCharacters(in: .whitespacesAndNewlines), !command.isEmpty else {
             throw MCPTransportError.commandNotFound(String(localized: "Command is empty"))
         }
-        if command.hasPrefix("/") && !FileManager.default.fileExists(atPath: command) {
-            throw MCPTransportError.commandNotFound(String(localized: "Executable not found at path '\(command)'"))
+        let launch = Self.resolveStdioLaunch(
+            command: command,
+            args: config.args ?? [],
+            loginPATH: loginPATH
+        )
+        if launch.command.hasPrefix("/") && !FileManager.default.fileExists(atPath: launch.command) {
+            throw MCPTransportError.commandNotFound(String(localized: "Executable not found at path '\(launch.command)'"))
         }
         let parent = ProcessInfo.processInfo.environment
         var environment = parent.filter { ["PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "TMPDIR"].contains($0.key) || $0.key.hasPrefix("LC_") }
@@ -173,7 +238,7 @@ actor MCPConnection {
         for (name, value) in config.env ?? [:] { environment[name] = value }
 
         let onEvent = self.onEvent
-        return try MCPChildProcess(executable: "/bin/zsh", arguments: ["-c", "exec \"$@\"", "--", command] + (config.args ?? []),
+        return try MCPChildProcess(executable: "/bin/zsh", arguments: ["-c", "exec \"$@\"", "--", launch.command] + launch.args,
                                    environment: environment,
                                    workingDirectory: workspaceURL) { [weak self] code in
             Task {

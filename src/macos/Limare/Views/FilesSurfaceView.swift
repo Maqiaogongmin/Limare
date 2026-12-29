@@ -8,8 +8,6 @@ public struct FilesSurfaceView: View {
     @AppStorage("limare.worksurface.files.treeWidth") private var storedTreeWidth: Double = Double(AppLayout.filesTreeIdealWidth)
 
     let previewStore: FilesSurfaceStore?
-    /// Markdown and HTML show their source instead of the rendering; set from the preview toolbar.
-    @State private var showsSource = false
     /// The user has read, once, what opening an HTML file in the browser allows.
     @AppStorage("limare.files.htmlBrowserConsent") private var htmlBrowserConsent = false
     @State private var pendingBrowserExit: URL?
@@ -106,29 +104,41 @@ public struct FilesSurfaceView: View {
                 let htmlURL: URL? = {
                     if case .html(_, let url) = previewData.content { return url } else { return nil }
                 }()
+                let showsSourceBinding = Binding(
+                    get: { files.showsSource },
+                    set: { files.showsSource = $0 }
+                )
+                let previewIdentity = files.previewSource?.identity ?? previewData.metadata.url.standardizedFileURL.path
+                let previewScrollKey = FilePreviewScrollStore.makeKey(
+                    identity: previewIdentity,
+                    showsSource: previewData.content.hasSource && files.showsSource
+                )
                 FilePreviewToolbar(
                     metadata: previewData.metadata,
                     onBack: onBack,
                     onRefresh: files.refresh,
-                    showsSource: previewData.content.hasSource ? $showsSource : nil,
+                    showsSource: previewData.content.hasSource ? showsSourceBinding : nil,
                     onOpenInBrowser: htmlURL.map { url in { openInBrowser(url) } }
                 )
                 previewToolbarRule
 
-                switch previewData.content {
-                case .markdown(let src):
-                    MarkdownFilePreviewView(source: src, fileURL: previewData.metadata.url, showsSource: showsSource)
-                case .text(let txt):
-                    TextFilePreviewView(text: txt)
-                case .code(let code, let lang):
-                    CodeFilePreviewView(code: code, language: lang)
-                case .image(let data, let isSVG):
-                    ImageFilePreviewView(data: data, isSVG: isSVG, fileURL: previewData.metadata.url)
-                case .pdf(let url):
-                    PDFFilePreviewView(url: url)
-                case .html(let src, let url):
-                    HTMLFilePreviewView(source: src, fileURL: url, showsSource: showsSource)
+                Group {
+                    switch previewData.content {
+                    case .markdown(let src):
+                        MarkdownFilePreviewView(source: src, fileURL: previewData.metadata.url, showsSource: files.showsSource)
+                    case .text(let txt):
+                        TextFilePreviewView(text: txt)
+                    case .code(let code, let lang):
+                        CodeFilePreviewView(code: code, language: lang)
+                    case .image(let data, let isSVG):
+                        ImageFilePreviewView(data: data, isSVG: isSVG, fileURL: previewData.metadata.url)
+                    case .pdf(let url):
+                        PDFFilePreviewView(url: url)
+                    case .html(let src, let url):
+                        HTMLFilePreviewView(source: src, fileURL: url, showsSource: files.showsSource)
+                    }
                 }
+                .environment(\.filePreviewScrollKey, previewScrollKey)
 
             case .emptyFile(let metadata):
                 FilePreviewToolbar(metadata: metadata, onBack: onBack, onRefresh: files.refresh)

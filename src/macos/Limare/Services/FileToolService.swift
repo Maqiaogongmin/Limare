@@ -6,12 +6,12 @@ final class FileReadVersions {
     private var versions: [UUID: [String: SHA256.Digest]] = [:]
 
     func record(_ content: String, at url: URL, conversationID: UUID) {
-        versions[conversationID, default: [:]][url.standardizedFileURL.path] = SHA256.hash(data: Data(content.utf8))
+        versions[conversationID, default: [:]][WorkspacePathResolver.canonicalPath(url)] = SHA256.hash(data: Data(content.utf8))
     }
 
     func requireCurrent(at url: URL, conversationID: UUID) throws {
         guard FileManager.default.fileExists(atPath: url.path) else { return }
-        guard let expected = versions[conversationID]?[url.standardizedFileURL.path] else {
+        guard let expected = versions[conversationID]?[WorkspacePathResolver.canonicalPath(url)] else {
             throw FileToolError.readRequired(url.path)
         }
         let current = try Data(contentsOf: url)
@@ -99,7 +99,7 @@ struct FileToolService: Sendable {
         if let size = values.fileSize, size <= maximumReadBytes {
             do {
                 let full = try read(url: url)
-                switch FileReadWindow.apply(full, offset: offset, limit: limit, maximumBytes: maximumBytes) {
+                switch FileReadWindow.apply(full, offset: offset, limit: limit, maximumBytes: maximumBytes, includeLineNumbers: true) {
                 case .success(let window):
                     return ReadWindowResult(content: window, fullFileContent: full)
                 case .failure(let failure):
@@ -107,7 +107,7 @@ struct FileToolService: Sendable {
                 }
             } catch FileToolError.invalidUTF8 {
                 if let extracted = AttachmentClassifier.extractTextClippingText(from: url, maxBytes: maximumReadBytes) {
-                    switch FileReadWindow.apply(extracted, offset: offset, limit: limit, maximumBytes: maximumBytes) {
+                    switch FileReadWindow.apply(extracted, offset: offset, limit: limit, maximumBytes: maximumBytes, includeLineNumbers: true) {
                     case .success(let window):
                         return ReadWindowResult(content: window, fullFileContent: nil)
                     case .failure(let failure):
@@ -271,8 +271,10 @@ struct FileToolService: Sendable {
                 continue
             }
 
+            let prefixText = FileReadWindow.linePrefix(for: lineNumber)
+            let formattedBytes = prefixText.utf8.count + lineByteCount
             let separator = linesCollected == 0 ? 0 : 1
-            if usedBytes + separator + lineByteCount > maximumBytes {
+            if usedBytes + separator + formattedBytes > maximumBytes {
                 if linesCollected > 0 {
                     return output + "\n… stopped at line \(lastIncludedLine); continue with offset \(lastIncludedLine + 1) …"
                 }
@@ -280,7 +282,8 @@ struct FileToolService: Sendable {
                 guard !decodedPrefix.isEmpty || lineBuffer.isEmpty else {
                     throw FileToolError.invalidUTF8
                 }
-                let cut = FileReadWindow.prefix(decodedPrefix, maximumBytes: maximumBytes)
+                let contentBudget = max(0, maximumBytes - prefixText.utf8.count)
+                let cut = FileReadWindow.prefix(decodedPrefix, maximumBytes: contentBudget)
                 var hasMoreLines = false
                 if lineTerminatedByNewline {
                     try refillChunkIfNeeded()
@@ -288,15 +291,15 @@ struct FileToolService: Sendable {
                 }
                 var note = "\n… line \(lineNumber) is longer than the read limit and was cut at \(cut.utf8.count) of \(lineByteCount) bytes; read the rest of it with shell_execute"
                 note += hasMoreLines ? "; continue with offset \(lineNumber + 1) …" : " …"
-                return cut + note
+                return prefixText + cut + note
             }
 
             guard let lineText = String(data: lineBuffer, encoding: .utf8) else {
                 throw FileToolError.invalidUTF8
             }
             if separator == 1 { output += "\n" }
-            output += lineText
-            usedBytes += separator + lineByteCount
+            output += prefixText + lineText
+            usedBytes += separator + formattedBytes
             linesCollected += 1
             lastIncludedLine = lineNumber
 

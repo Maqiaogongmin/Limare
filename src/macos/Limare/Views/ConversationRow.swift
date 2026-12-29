@@ -6,6 +6,8 @@ struct ConversationRow: View {
     @Environment(\.openWindow) private var openWindow
     let conversation: ConversationRecord
     var isIndented: Bool = false
+    var searchHit: ConversationSearchHit? = nil
+    var searchTokens: [String] = []
 
     @State private var isRenaming = false
     @State private var renameText = ""
@@ -28,50 +30,81 @@ struct ConversationRow: View {
             isSelected: isSelected,
             isIndented: isIndented,
             onSelect: {
+                if let messageID = searchHit?.matchedMessageID {
+                    window.pendingMessageJump = WindowSession.MessageJumpRequest(
+                        conversationID: conversation.id,
+                        messageID: messageID
+                    )
+                }
                 appState.showChat(in: window)
                 appState.conversations.selectConversation(id: conversation.id)
             }
         ) {
-            Image(systemName: conversation.isPinned ? "pin.fill" : "bubble.left")
-                .font(AppTypography.interfaceSubheadline)
-                .foregroundStyle(iconForegroundStyle)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: AppSpacing.xSmall) {
+                    Image(systemName: conversation.isPinned ? "pin.fill" : "bubble.left")
+                        .font(AppTypography.interfaceSubheadline)
+                        .foregroundStyle(iconForegroundStyle)
 
-            Text(conversation.displayTitle)
-                .font(AppTypography.interfaceSubheadline)
-                .fontWeight(conversation.isUnread ? .semibold : .regular)
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .foregroundStyle(isSelected ? Color.primary : Color.primary.opacity(0.88))
+                    titleText
+                        .lineLimit(1)
+                        .truncationMode(.tail)
 
-            if conversation.isUnread {
-                Circle()
-                    .fill(Color.accentColor)
-                    .frame(width: 7, height: 7)
-                    .accessibilityLabel("Unread")
-            }
+                    if conversation.isUnread {
+                        Circle()
+                            .fill(Color.accentColor)
+                            .frame(width: 7, height: 7)
+                            .accessibilityLabel("Unread")
+                    }
 
-            if appState.conversationsAwaitingApproval.contains(conversation.id) {
-                Image(systemName: "hand.raised.fill")
-                    .font(.caption2)
-                    .foregroundStyle(.orange)
-                    .help("Waiting for your approval")
-            } else if appState.conversationsAwaitingAnswer.contains(conversation.id) {
-                Image(systemName: "questionmark.bubble.fill")
-                    .font(.caption2)
-                    .foregroundStyle(Color.accentColor)
-                    .help("Waiting for your answer")
-            } else if appState.conversationRuns.hasInterruptedRun(for: conversation.id) {
-                Image(systemName: "exclamationmark.circle.fill")
-                    .font(.caption2)
-                    .foregroundStyle(.orange)
-            } else if appState.conversationRuns.isPaused(conversationID: conversation.id) {
-                Image(systemName: "pause.circle.fill")
-                    .font(.caption2)
-                    .foregroundStyle(.orange)
-            } else if appState.conversationRuns.isActive(conversationID: conversation.id) {
-                ProgressView()
-                    .controlSize(.mini)
-                    .scaleEffect(0.7)
+                    if appState.conversationsAwaitingApproval.contains(conversation.id) {
+                        Image(systemName: "hand.raised.fill")
+                            .font(.caption2)
+                            .foregroundStyle(.orange)
+                            .help("Waiting for your approval")
+                    } else if appState.conversationsAwaitingAnswer.contains(conversation.id) {
+                        Image(systemName: "questionmark.bubble.fill")
+                            .font(.caption2)
+                            .foregroundStyle(Color.accentColor)
+                            .help("Waiting for your answer")
+                    } else if appState.conversationRuns.hasInterruptedRun(for: conversation.id) {
+                        Image(systemName: "exclamationmark.circle.fill")
+                            .font(.caption2)
+                            .foregroundStyle(.orange)
+                    } else if appState.conversationRuns.isPaused(conversationID: conversation.id) {
+                        Image(systemName: "pause.circle.fill")
+                            .font(.caption2)
+                            .foregroundStyle(.orange)
+                    } else if appState.conversationRuns.isActive(conversationID: conversation.id) {
+                        ProgressView()
+                            .controlSize(.mini)
+                            .scaleEffect(0.7)
+                    }
+
+                    if let matchCount = searchHit?.matchCount, matchCount > 1 {
+                        Spacer(minLength: AppSpacing.xxSmall)
+                        Text("\(matchCount)")
+                            .font(.system(size: 10, weight: .medium).monospacedDigit())
+                            .foregroundStyle(Color.secondary)
+                            .padding(.horizontal, AppSpacing.xSmall)
+                            .padding(.vertical, 1)
+                            .background(Capsule().fill(Color.primary.opacity(0.06)))
+                            .fixedSize()
+                    }
+                }
+
+                if let snippet = searchHit?.snippet {
+                    highlightedText(
+                        snippet,
+                        baseFont: AppTypography.interfaceCaption,
+                        baseColor: Color.secondary,
+                        highlightColor: Color.primary.opacity(0.9),
+                        baseWeight: .regular
+                    )
+                    .lineLimit(2)
+                    .truncationMode(.tail)
+                    .padding(.leading, 20)
+                }
             }
         } actions: {
             SidebarHoverIconButton(
@@ -131,6 +164,50 @@ struct ConversationRow: View {
         } message: {
             Text("Are you sure you want to permanently delete '\(conversation.displayTitle)'? This action cannot be undone.")
         }
+    }
+
+    private var titleText: Text {
+        let baseColor = isSelected ? Color.primary : Color.primary.opacity(0.88)
+        let baseWeight: Font.Weight = conversation.isUnread ? .semibold : .regular
+        guard searchHit != nil, !searchTokens.isEmpty else {
+            return Text(conversation.displayTitle)
+                .font(AppTypography.interfaceSubheadline)
+                .fontWeight(baseWeight)
+                .foregroundStyle(baseColor)
+        }
+        return highlightedText(
+            conversation.displayTitle,
+            baseFont: AppTypography.interfaceSubheadline,
+            baseColor: baseColor,
+            highlightColor: Color.primary,
+            baseWeight: baseWeight
+        )
+    }
+
+    private func highlightedText(
+        _ string: String,
+        baseFont: Font,
+        baseColor: Color,
+        highlightColor: Color,
+        baseWeight: Font.Weight
+    ) -> Text {
+        var attributed = AttributedString(string)
+        attributed.font = baseFont.weight(baseWeight)
+        attributed.foregroundColor = baseColor
+        let highlightWeight: Font.Weight = baseWeight == .semibold ? .bold : .semibold
+        for token in searchTokens where !token.isEmpty {
+            var searchStart = string.startIndex
+            while searchStart < string.endIndex,
+                  let range = string.range(of: token, options: .caseInsensitive, range: searchStart..<string.endIndex, locale: .current) {
+                if let lower = AttributedString.Index(range.lowerBound, within: attributed),
+                   let upper = AttributedString.Index(range.upperBound, within: attributed) {
+                    attributed[lower..<upper].font = baseFont.weight(highlightWeight)
+                    attributed[lower..<upper].foregroundColor = highlightColor
+                }
+                searchStart = range.upperBound
+            }
+        }
+        return Text(attributed)
     }
 
     @ViewBuilder

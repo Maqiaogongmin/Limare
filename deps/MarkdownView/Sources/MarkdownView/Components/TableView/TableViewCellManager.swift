@@ -93,6 +93,15 @@ struct TableLayoutMetrics: Equatable {
         private(set) var heights: [CGFloat] = []
         private var theme: MarkdownTheme = .default
         private weak var delegate: TextLabelViewDelegate?
+        #if canImport(AppKit)
+            var linkMenuHandler: ((LinkPayload) -> NSMenu?)? {
+                didSet {
+                    for case let cell as MarkdownTextLabelView in cells {
+                        cell.linkMenuProvider = linkMenuHandler
+                    }
+                }
+            }
+        #endif
         private var numberOfColumns = 0
         /// Cells the last configuration styled and measured again; the rest
         /// were already showing their content.
@@ -208,16 +217,18 @@ struct TableLayoutMetrics: Equatable {
             let cell: TextLabelView
 
             if index >= cells.count {
-                cell = MarkdownTextLabelView()
+                let label = MarkdownTextLabelView()
                 #if canImport(UIKit)
-                    cell.backgroundColor = .clear
+                    label.backgroundColor = .clear
                 #elseif canImport(AppKit)
-                    cell.wantsLayer = true
-                    cell.layer?.backgroundColor = NSColor.clear.cgColor
+                    label.wantsLayer = true
+                    label.layer?.backgroundColor = NSColor.clear.cgColor
+                    label.linkMenuProvider = linkMenuHandler
                 #endif
-                cell.selectionBackgroundColor = theme.colors.selectionBackground
-                cell.delegate = delegate
-                cell.isSelectable = true
+                label.selectionBackgroundColor = theme.colors.selectionBackground
+                label.delegate = delegate
+                label.isSelectable = true
+                cell = label
                 cells.append(cell)
                 records.append(nil)
             } else {

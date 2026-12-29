@@ -25,7 +25,7 @@ enum ToolCallDetail: Equatable, Sendable {
     }
 
     struct PlanItem: Equatable, Sendable {
-        enum Status: Equatable, Sendable { case pending, inProgress, completed }
+        enum Status: String, Equatable, Sendable { case pending, inProgress, completed }
         let step: String
         let status: Status
     }

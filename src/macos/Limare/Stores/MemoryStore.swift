@@ -234,23 +234,37 @@ final class MemoryStore: @unchecked Sendable {
         }
         var sections = ["### GLOBAL.md\n\(globalSection)"]
         var remaining = max(0, Self.maximumTotalBytes - (global.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 0 : globalSection.utf8.count))
-        if let project, remaining >= 1024 {
-            do {
-                let raw = try String(contentsOf: project.longTerm, encoding: .utf8)
-                if let bounded = Self.boundedSectionResult(raw, byteLimit: min(remaining, Self.maximumSectionBytes)) {
-                    sections.append("### PROJECT.md\n\(bounded.text)")
-                    remaining -= bounded.text.utf8.count
-                    if !bounded.truncated {
+        if let project {
+            if remaining >= 1024 {
+                do {
+                    let raw = try String(contentsOf: project.longTerm, encoding: .utf8)
+                    if let bounded = Self.boundedSectionResult(raw, byteLimit: min(remaining, Self.maximumSectionBytes)) {
+                        sections.append("### PROJECT.md\n\(bounded.text)")
+                        remaining -= bounded.text.utf8.count
+                        if !bounded.truncated {
+                            projectedFullFiles.append(.init(url: project.longTerm.standardizedFileURL, content: raw))
+                        }
+                    } else {
                         projectedFullFiles.append(.init(url: project.longTerm.standardizedFileURL, content: raw))
                     }
-                } else {
-                    projectedFullFiles.append(.init(url: project.longTerm.standardizedFileURL, content: raw))
+                } catch let error as CocoaError where error.code == .fileReadNoSuchFile { }
+                catch {
+                    lastError = error.localizedDescription
+                    logs.error("Memory", "Could not load PROJECT.md: \(error.localizedDescription)")
+                    return nil
                 }
-            } catch let error as CocoaError where error.code == .fileReadNoSuchFile { }
-            catch {
-                lastError = error.localizedDescription
-                logs.error("Memory", "Could not load PROJECT.md: \(error.localizedDescription)")
-                return nil
+            } else {
+                do {
+                    let raw = try String(contentsOf: project.longTerm, encoding: .utf8)
+                    if !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        sections.append("### PROJECT.md\n[... omitted for context budget; use file_read on \(project.longTerm.path) to inspect ...]")
+                    }
+                } catch let error as CocoaError where error.code == .fileReadNoSuchFile { }
+                catch {
+                    lastError = error.localizedDescription
+                    logs.error("Memory", "Could not load PROJECT.md: \(error.localizedDescription)")
+                    return nil
+                }
             }
         }
         let today = calendar.startOfDay(for: capturedDate)

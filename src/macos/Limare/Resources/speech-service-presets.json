@@ -249,6 +249,53 @@
     }
   },
   {
+    "preset_id": "deepseek",
+    "display_name": "DeepSeek",
+    "summary": "DeepSeek ASR (/v1/tools/asr) + TTS (/v1/tools/tts)",
+    "base_url": "https://api.deepseek.com",
+    "auth_scheme": {
+      "type": "bearer"
+    },
+    "asr": {
+      "path_template": "/v1/tools/asr",
+      "extra_headers": {},
+      "request_format": {
+        "type": "multipart_form_data",
+        "file_field": "file",
+        "audio_content_type": "audio/wav",
+        "filename": "voice.wav",
+        "model_field": null,
+        "language_field": null,
+        "language_format": null,
+        "extra_fields": {}
+      },
+      "response_format": {
+        "type": "json_path",
+        "path": "text"
+      },
+      "default_model": ""
+    },
+    "tts": {
+      "path_template": "/v1/tools/tts",
+      "extra_headers": {},
+      "request_format": {
+        "type": "json_template",
+        "body_template": "{\"text\":\"{{text}}\",\"voice_id\":\"{{voice}}\",\"format\":\"pcm\",\"filter_markdown\":true}"
+      },
+      "response_format": {
+        "type": "raw_audio_bytes",
+        "pcm_sample_rate": 24000
+      },
+      "max_chunk_characters": 1500,
+      "default_model": "",
+      "default_voice": "stella",
+      "suggested_voices": [
+        { "id": "stella", "label": "Stella — Female (Default)" },
+        { "id": "tide", "label": "Tide — Male" }
+      ]
+    }
+  },
+  {
     "preset_id": "fish-audio",
     "display_name": "Fish Audio",
     "summary": "Fish Speech TTS + ASR + Community Voice Search",

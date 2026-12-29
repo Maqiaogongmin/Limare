@@ -53,8 +53,14 @@ final class SkillStore {
         } else if let numbers = defaults.dictionary(forKey: Self.extensionUsageCountsKey) as? [String: NSNumber] {
             self.extensionUsageCounts = numbers.mapValues(\.intValue)
         }
+        if let legacyCount = self.extensionUsageCounts.removeValue(forKey: ExtensionGroupStore.legacyBuiltInComputerUseCardID) {
+            self.extensionUsageCounts[ExtensionGroupStore.builtInComputerUseCardID, default: 0] += legacyCount
+            defaults.set(self.extensionUsageCounts, forKey: Self.extensionUsageCountsKey)
+        }
         if scanner.usesDefaultGlobalRoots {
             BuiltInExtensionBuilderSkill.syncIfNeeded()
+            BuiltInGenerativeUISkill.syncIfNeeded()
+            BuiltInComputerUseSkill.syncIfNeeded()
         }
         rescan(workspaceURL: workspaceURL)
     }
@@ -71,26 +77,6 @@ final class SkillStore {
         selectSkills(from: validEnabledSkillsNow(), maximumCount: maximumCount)
     }
 
-    /// Domain arbitration predicate: identifies skills that collide with native Computer Use authority.
-    public static func isShadowedByComputerUse(skillName: String, skillDirectoryName: String? = nil) -> Bool {
-        let nameNorm = skillName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let shadowedNames: Set<String> = [
-            "cua-driver", "cua_driver", "cuadriver", "cua", "computer-use", "computer_use", "computeruse"
-        ]
-        if shadowedNames.contains(nameNorm) {
-            return true
-        }
-        if let dirName = skillDirectoryName?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
-           shadowedNames.contains(dirName) {
-            return true
-        }
-        return false
-    }
-
-    /// Provider returning true when Limare native Computer Use is active or available,
-    /// enabling domain arbitration and shadowing of external competing desktop-control skills.
-    var computerUseAvailabilityProvider: (@MainActor () -> Bool)?
-
     private func isSkillSourceValidNow(_ skill: Skill) -> Bool {
         guard FileManager.default.fileExists(atPath: skill.fileURL.path) else { return false }
         guard let data = try? Data(contentsOf: skill.fileURL) else { return false }
@@ -98,14 +84,8 @@ final class SkillStore {
     }
 
     private func validEnabledSkillsNow(_ candidates: [Skill]? = nil) -> [Skill] {
-        let isCUAvailable = computerUseAvailabilityProvider?() ?? false
-        return (candidates ?? skills).filter { skill in
-            guard skill.isEnabled && isSkillSourceValidNow(skill) else { return false }
-            if isCUAvailable && Self.isShadowedByComputerUse(skillName: skill.name, skillDirectoryName: skill.directoryURL.lastPathComponent) {
-                logs.info("Skills", "Skill '\(skill.name)' shadowed by Limare native Computer Use capability.")
-                return false
-            }
-            return true
+        (candidates ?? skills).filter { skill in
+            skill.isEnabled && isSkillSourceValidNow(skill)
         }
     }
 
@@ -301,7 +281,7 @@ final class SkillStore {
             for message in conversation.messages {
                 for toolCall in message.toolCalls {
                     if toolCall.name == "computer_use" {
-                        seededCounts["builtin:computer-use", default: 0] += 1
+                        seededCounts[ExtensionGroupStore.builtInComputerUseCardID, default: 0] += 1
                     } else if let (serverID, _) = MCPToolNamespace.parse(exposedName: toolCall.name) {
                         seededCounts["mcp:\(serverID)", default: 0] += 1
                     } else if toolCall.name == "file_read",

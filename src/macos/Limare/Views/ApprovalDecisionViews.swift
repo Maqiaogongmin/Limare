@@ -14,11 +14,8 @@ struct ConversationApprovalArea: View {
     var body: some View {
         VStack(spacing: AppSpacing.small) {
             ApprovalElsewhereNotice(excluding: window.conversationID)
-            if let pending = appState.computerUseAppAuthorization.pendingApproval,
-               pending.conversationID == window.conversationID {
-                AppControlDecisionCard(pending: pending)
-            } else if let approval = appState.permissions.pendingApproval,
-                      let conversationID = approval.conversationID, conversationID == window.conversationID {
+            if let approval = appState.permissions.pendingApproval,
+               let conversationID = approval.conversationID, conversationID == window.conversationID {
                 ToolApprovalDecisionCard(approval: approval)
             } else if let conversationID = window.conversationID,
                       let question = appState.userQuestions.pending[conversationID] {
@@ -189,56 +186,6 @@ private struct ToolApprovalDecisionCard: View {
             }
         }
         .accessibilityIdentifier("approval.card")
-    }
-}
-
-/// Computer Use asking to control an app for this conversation.
-private struct AppControlDecisionCard: View {
-    @Environment(AppState.self) private var appState
-    let pending: ComputerUseAppApprovalPending
-
-    var body: some View {
-        ApprovalCardContainer(tint: AppColors.statusWarning) {
-            HStack(alignment: .firstTextBaseline, spacing: AppSpacing.small) {
-                Image(systemName: "hand.raised.fill")
-                    .foregroundStyle(AppColors.statusWarning)
-                Text("Authorize App Control")
-                    .font(AppTypography.interfaceSemibold)
-            }
-
-            Text("Allow Limare to send keyboard and mouse events to this app? You can revoke this anytime in Settings → Permissions.")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-
-            VStack(alignment: .leading, spacing: AppSpacing.xxSmall) {
-                ApprovalDetailRow(label: "Application") {
-                    Text(pending.appLocalizedName)
-                        .font(.caption.weight(.medium))
-                        .accessibilityIdentifier("computerUse.appApproval.appName")
-                }
-                ApprovalDetailRow(label: "Bundle ID") {
-                    Text(pending.bundleID)
-                        .font(.caption.monospaced())
-                        .textSelection(.enabled)
-                        .accessibilityIdentifier("computerUse.appApproval.bundleID")
-                }
-            }
-
-            HStack {
-                Button("Block for this conversation") {
-                    appState.computerUseAppAuthorization.resolvePendingApproval(id: pending.id, approved: false)
-                }
-                .accessibilityIdentifier("computerUse.appApproval.blockConversation")
-                Spacer()
-                Button("Allow") {
-                    appState.computerUseAppAuthorization.resolvePendingApproval(id: pending.id, approved: true)
-                }
-                .buttonStyle(.borderedProminent)
-                .accessibilityIdentifier("computerUse.appApproval.allowConversation")
-            }
-        }
-        .accessibilityIdentifier("computerUse.appApproval.sheet")
     }
 }
 

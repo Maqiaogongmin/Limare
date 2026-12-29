@@ -250,7 +250,7 @@ final class ContextSemanticCompactor: ContextSemanticCompacting {
             var targetBasenames: [String] = []
             for message in messages {
                 for call in message.toolCalls where call.name == toolName && call.state == .completed {
-                    if let path = ToolCallFileTargetResolver.extractPath(from: call) {
+                    if let path = ToolCallFileTargetResolver.touchedFile(from: call)?.path {
                         let base = (path as NSString).lastPathComponent
                         if !base.isEmpty { targetBasenames.append(base) }
                     }
@@ -259,8 +259,8 @@ final class ContextSemanticCompactor: ContextSemanticCompacting {
             let hasToolName = redactedSummary.localizedCaseInsensitiveContains(toolName)
                 || targetBasenames.contains { redactedSummary.localizedCaseInsensitiveContains($0) }
             let hasCompletedMarker = containsAny(redactedSummary, [
-                "[completed]", "completed", "success", "modified", "wrote", "created", "saved",
-                "已完成", "已修改", "修改了", "已写入", "写入了", "已创建", "创建了", "已编辑", "已保存"
+                "[completed]", "completed", "success", "modified", "wrote", "created", "saved", "copied",
+                "已完成", "已修改", "修改了", "已写入", "写入了", "已创建", "创建了", "已编辑", "已保存", "已复制", "复制了"
             ])
             if !hasToolName || !hasCompletedMarker {
                 throw SemanticCompactionError.epistemicValidationFailed("Completed mutation tool fact missing for: \(toolName)")

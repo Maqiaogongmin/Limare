@@ -117,7 +117,7 @@ enum OpenAIChatRequestBuilder {
             if let content = msg.content {
                 switch content {
                 case .text(let text):
-                    msgDict["content"] = msg.role == "system"
+                    msgDict["content"] = (msg.role == "system" && provider.apiFormat != .anthropicMessages)
                         ? RuntimeCapabilityManifest.strippingDynamicBoundary(text)
                         : text
                 case .parts(let parts):
@@ -125,7 +125,7 @@ enum OpenAIChatRequestBuilder {
                     for part in parts {
                         switch part {
                         case .text(let text):
-                            let cleaned = msg.role == "system"
+                            let cleaned = (msg.role == "system" && provider.apiFormat != .anthropicMessages)
                                 ? RuntimeCapabilityManifest.strippingDynamicBoundary(text)
                                 : text
                             partsJSON.append(["type": "text", "text": cleaned])
@@ -343,7 +343,7 @@ enum OpenAIChatRequestBuilder {
         } else if inlineImages {
             content = Self.toolImagePlaceholder
         } else {
-            content = NSNull()
+            content = ""
         }
 
         guard inlineImages else {

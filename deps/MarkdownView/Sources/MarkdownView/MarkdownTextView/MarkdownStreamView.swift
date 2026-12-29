@@ -101,7 +101,7 @@ open class MarkdownStreamView: MarkdownTextView {
     private(set) var lastRebuildDuration: CFTimeInterval = 0
 
     public init(viewProvider: ReusableViewProvider = .init()) {
-        super.init(textLabelView: LTXAnimatableLabel(), viewProvider: viewProvider)
+        super.init(textLabelView: MarkdownStreamLabelView(), viewProvider: viewProvider)
         streamLabel.animator = LTXFadeInAnimator()
         streamLabel.animationPolicy = LTXClosureAnimationPolicy { [weak self] context in
             guard let self else { return false }

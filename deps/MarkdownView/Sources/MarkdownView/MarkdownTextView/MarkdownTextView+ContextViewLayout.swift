@@ -72,6 +72,9 @@ extension MarkdownTextView {
         codeView.previewAction = codePreviewHandler
         codeView.actionProvider = codeBlockActionProvider
         codeView.recognizesStandaloneFilePaths = recognizesStandaloneFilePaths
+        #if canImport(AppKit)
+            codeView.textView.linkMenuProvider = linkMenuHandler
+        #endif
         placeContextView(
             codeView,
             at: contextViewFrame(for: run, height: codeView.intrinsicContentSize.height),
@@ -81,6 +84,9 @@ extension MarkdownTextView {
     private func syncTableView(_ tableView: TableView, with run: TextLabel.LayoutRun) {
         tableView.linkHandler = linkHandler
         tableView.textSelectionDelegate = self
+        #if canImport(AppKit)
+            tableView.linkMenuHandler = linkMenuHandler
+        #endif
         placeContextView(
             tableView,
             at: contextViewFrame(for: run, height: tableView.intrinsicContentSize.height),

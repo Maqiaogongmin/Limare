@@ -74,16 +74,10 @@ final class AppState {
     let runtimeModelRegistry: RuntimeModelRegistry
     let typography: TypographyPreferences
     let remoteAccess: RemoteAccessCoordinator
-    let screenRecordingPermission: ScreenRecordingPermissionAuthorizing
-    let accessibilityPermission: AccessibilityPermissionAuthorizing
-    let computerUseActivation: ComputerUseActivationStore
-    let computerUseAppAuthorization: ComputerUseAppAuthorizationStore
 
     init(
         client inputClient: OpenAICompatibleClient = OpenAICompatibleClient(),
-        storageRootURL: URL? = nil,
-        screenRecordingPermission: ScreenRecordingPermissionAuthorizing = MacScreenRecordingPermissionAuthorizer(),
-        accessibilityPermission: AccessibilityPermissionAuthorizing = MacAccessibilityPermissionAuthorizer()
+        storageRootURL: URL? = nil
     ) {
         let logs = DebugLogStore(storageRootURL: storageRootURL)
         let runtimeEvents = RuntimeEventStore(storageRootURL: storageRootURL)
@@ -106,23 +100,6 @@ final class AppState {
         let workspace = WorkspaceStore(storageRootURL: storageRootURL, logs: logs)
         let permissions = PermissionStore(logs: logs)
         let userQuestions = UserQuestionStore(logs: logs, runtimeEvents: runtimeEvents)
-        let computerUseActivation = ComputerUseActivationStore(
-            authorizer: screenRecordingPermission,
-            accessibilityAuthorizer: accessibilityPermission,
-            logs: logs,
-            preferenceFileURL: (storageRootURL ?? LimareStorage.applicationSupport
-                .appendingPathComponent(LimareStorage.bundleIdentifier, isDirectory: true))
-                .appendingPathComponent(ComputerUseActivationStore.preferenceFileName)
-        )
-        let computerUseDefaults: UserDefaults? = (storageRootURL == nil && LimareStorage.isLimareApp) ? .standard : nil
-        let computerUseAppAuthorization = ComputerUseAppAuthorizationStore(logs: logs, defaults: computerUseDefaults)
-        computerUseAppAuthorization.isFullAccess = { [weak permissions] in
-            permissions?.mode == .fullAccess
-        }
-        permissions.onModeChanged = { [weak computerUseActivation, weak computerUseAppAuthorization] newMode in
-            computerUseActivation?.onPermissionModeChanged(newMode: newMode)
-            computerUseAppAuthorization?.onPermissionModeChanged(newMode: newMode)
-        }
         let hookTrustStore = HookTrustStore(storageDirectory: storageRootURL)
         let hooks = HookStore(trustStore: hookTrustStore, logs: logs, storageDirectory: storageRootURL)
         let hookCoordinator = HookSessionCoordinator(hookStore: hooks, workspace: workspace, logs: logs)
@@ -243,10 +220,6 @@ final class AppState {
         self.hooks = hooks
         self.hookCoordinator = hookCoordinator
         self.typography = TypographyPreferences.shared
-        self.screenRecordingPermission = screenRecordingPermission
-        self.accessibilityPermission = accessibilityPermission
-        self.computerUseActivation = computerUseActivation
-        self.computerUseAppAuthorization = computerUseAppAuthorization
 
         let toolExecutor = ToolExecutor(
             workspace: workspace,
@@ -276,26 +249,6 @@ final class AppState {
                 skills?.rescan(workspaceURL: wsURL ?? skills?.workspaceURL)
             }
         )
-        // Stage 10: Legacy v0.1 runtime is quarantined; ToolExecutor connects exclusively to ComputerUseV2Engine.
-
-        let cuaDriverBackend = CuaDriverBackend()
-        let computerUseV2Engine = ComputerUseV2Engine(
-            driver: cuaDriverBackend,
-            activationStore: computerUseActivation,
-            appAuthorizationStore: computerUseAppAuthorization,
-            logs: logs,
-            runtimeEvents: runtimeEvents
-        )
-        computerUseActivation.onDeactivated = { [weak computerUseActivation] in
-            if let conversationID = computerUseActivation?.activeConversationID {
-                let cutoff = Date()
-                Task { await cuaDriverBackend.finishConversationSessions(conversationID: conversationID, createdBefore: cutoff) }
-            }
-        }
-        toolExecutor.setComputerUseV2Engine(computerUseV2Engine)
-        skills.computerUseAvailabilityProvider = { [weak toolExecutor] in
-            toolExecutor?.computerUseV2Engine != nil
-        }
         toolExecutor.setConversationContext(
             activeConversationID: { [weak conversations] in
                 conversations?.activeConversationID
@@ -320,8 +273,6 @@ final class AppState {
                 skills?.recordSkillFileRead(url, workspaceURL: workspaceURL)
             case .mcpTool(let serverID):
                 skills?.recordExtensionUsage(cardID: "mcp:\(serverID)")
-            case .computerUse:
-                skills?.recordExtensionUsage(cardID: "builtin:computer-use")
             }
         }
         hooks.onExecutionsRecorded = { [weak skills] executions in
@@ -331,6 +282,11 @@ final class AppState {
         }
         if storageRootURL == nil && LimareStorage.isLimareApp {
             skills.seedExtensionUsageIfNeeded(from: conversations.conversations)
+            let legacyCUPrefsURL = LimareStorage.defaultRoot
+                .appendingPathComponent(BuiltInComputerUseSkill.legacyPreferencesFileName)
+            if mcp.seedBuiltInCuaDriverIfNeeded(preferenceFileURL: legacyCUPrefsURL) == false {
+                skills.setEnabled(false, for: BuiltInComputerUseSkill.skillID)
+            }
         }
         self.toolExecutor = toolExecutor
 
@@ -392,17 +348,14 @@ final class AppState {
         chat.runCoordinator.worktreeStore = worktrees
         conversations.worktreeOperationInProgress = { [weak worktrees] id in worktrees?.operations[id] != nil }
         browser.hasActiveRun = { [weak coordinator = chat.runCoordinator] conversationID in coordinator?.isActive(conversationID: conversationID) == true }
-        conversations.onConversationDeleted = { [weak browser, weak chat, weak undoJournal, weak runtimeEvents, weak computerUseAppAuthorization, weak permissions] conversationID in
+        conversations.onConversationDeleted = { [weak browser, weak chat, weak undoJournal, weak runtimeEvents, weak permissions] conversationID in
             browser?.releaseSession(ownedBy: conversationID)
             permissions?.forgetConversation(conversationID)
-            computerUseAppAuthorization?.forget(conversationID: conversationID)
             runtimeEvents?.removeEvents(conversationID: conversationID)
             chat?.discardArchivedDrafts(conversationID: conversationID)
             chat?.runCoordinator.forgetContextUsage(conversationID: conversationID)
             undoJournal?.removeAll(conversationID: conversationID)
         }
-        chat.runCoordinator.computerUseActivation = computerUseActivation
-        chat.runCoordinator.computerUseAppAuthorization = computerUseAppAuthorization
         chat.runCoordinator.permissions = permissions
 
         // Native migration: formal delegate_task never falls back to legacy, even when
@@ -442,10 +395,6 @@ final class AppState {
         }
         mcp.isUnattendedRun = { [weak coordinator = chat.runCoordinator] runID in
             coordinator?.isUnattended(runID: runID) == true
-        }
-        computerUseAppAuthorization.isUnattendedConversation = { [weak coordinator = chat.runCoordinator] conversationID in
-            guard let coordinator, let run = coordinator.run(for: conversationID), !run.status.isTerminal else { return false }
-            return coordinator.isUnattended(runID: run.id)
         }
         // Only the Limare app ticks; test runners drive `tick(now:)` themselves.
         scheduled.start(startTimer: LimareStorage.isLimareApp)
@@ -497,13 +446,14 @@ final class AppState {
             runs: chat.runCoordinator,
             interaction: chat.interaction,
             permissions: permissions,
-            appAuthorization: computerUseAppAuthorization,
             userQuestions: userQuestions,
             runtimeEvents: runtimeEvents,
             providers: providers,
             modelGroups: modelGroups,
             attachments: attachments,
             artifacts: artifacts,
+            undoJournal: undo.journal,
+            subagents: subagents.store,
             importUpload: { [chat] url, conversationID in try await chat.importRemoteUpload(at: url, conversationID: conversationID) },
             logs: logs
         )
@@ -527,12 +477,6 @@ final class AppState {
             self?.windowsLost(conversationID: conversationID)
             self?.reviewComments.removeAll(conversationID: conversationID)
             forgetDeleted?(conversationID)
-        }
-        computerUseActivation.conversationIsRunning = { [weak coordinator = chat.runCoordinator] id in
-            coordinator?.isActive(conversationID: id) == true
-        }
-        computerUseActivation.conversationTitle = { [weak conversations] id in
-            conversations?.conversations.first(where: { $0.id == id })?.displayTitle
         }
 
         // Selecting a conversation shows it in the focused window; other windows keep theirs.
@@ -667,13 +611,10 @@ final class AppState {
         if window.screen == .scheduled { window.screen = .chat }
     }
 
-    /// Conversations whose run waits on the user's approval, Computer Use app control first.
+    /// Conversations whose run waits on the user's approval.
     var conversationsAwaitingApproval: [UUID] {
-        var ids: [UUID] = []
-        for id in [computerUseAppAuthorization.pendingApproval?.conversationID, permissions.pendingApproval?.conversationID] {
-            if let id, !ids.contains(id) { ids.append(id) }
-        }
-        return ids
+        guard let id = permissions.pendingApproval?.conversationID else { return [] }
+        return [id]
     }
 
     /// Conversations whose run waits for the user's answer to a question card, oldest card first.

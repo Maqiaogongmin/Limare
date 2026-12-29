@@ -291,10 +291,26 @@ struct VoiceSettingsView: View {
     }
 
     private func startNewServiceFromPreset(_ preset: SpeechServiceSpecExport) {
-        let defaultProviderID = SpeechServicePresetCatalog.supportsExistingProviderBinding(presetID: preset.presetID)
-            ? eligibleProviders.first?.id
-            : nil
-        newServiceDraft = SpeechServicePresetCatalog.makeProfile(from: preset, existingProviderID: defaultProviderID)
+        let presetHost = URLComponents(string: preset.baseURL)?.host?.lowercased()
+        let matchingProvider: ProviderConfiguration? = {
+            guard preset.authScheme != .none, let presetHost, !presetHost.isEmpty else { return nil }
+            return eligibleProviders.first { provider in
+                provider.authenticationMode != .none
+                    && URLComponents(string: provider.baseURL)?.host?.lowercased() == presetHost
+            }
+        }()
+
+        if let matchingProvider {
+            var draft = SpeechServicePresetCatalog.makeProfile(from: preset)
+            draft.credentialSource = .existingProvider(matchingProvider.id)
+            draft.baseURL = matchingProvider.baseURL
+            newServiceDraft = draft
+        } else {
+            let defaultProviderID = SpeechServicePresetCatalog.supportsExistingProviderBinding(presetID: preset.presetID)
+                ? eligibleProviders.first?.id
+                : nil
+            newServiceDraft = SpeechServicePresetCatalog.makeProfile(from: preset, existingProviderID: defaultProviderID)
+        }
         newServiceStatusHint = nil
         newServiceToken = UUID()
         selection = .newService

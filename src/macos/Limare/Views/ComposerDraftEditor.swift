@@ -6,6 +6,27 @@ public enum ComposerMenuKey {
     case up, down, accept, complete, dismiss
 }
 
+struct ComposerScrollOverflowEdges: Equatable {
+    let top: Bool
+    let bottom: Bool
+    static let none = ComposerScrollOverflowEdges(top: false, bottom: false)
+
+    static func evaluate(
+        visibleMinY: CGFloat,
+        visibleHeight: CGFloat,
+        documentHeight: CGFloat,
+        tolerance: CGFloat = 1
+    ) -> ComposerScrollOverflowEdges {
+        guard visibleHeight > 0, documentHeight > visibleHeight + tolerance else {
+            return .none
+        }
+        return ComposerScrollOverflowEdges(
+            top: visibleMinY > tolerance,
+            bottom: (visibleMinY + visibleHeight) < (documentHeight - tolerance)
+        )
+    }
+}
+
 public struct ComposerDraftEditor: View {
     @Binding var text: String
     var placeholder: String
@@ -18,6 +39,7 @@ public struct ComposerDraftEditor: View {
     /// A change makes the editor first responder (the Focus Composer command).
     var focusToken: Int = 0
     var focusAtEnd: Bool = false
+    @State private var scrollOverflow: ComposerScrollOverflowEdges = .none
 
     public init(
         text: Binding<String>,
@@ -52,10 +74,37 @@ public struct ComposerDraftEditor: View {
                 onFocusChange?(isFocused)
             },
             onContentHeightChange: onContentHeightChange,
+            onScrollOverflowChange: { overflow in
+                scrollOverflow = overflow
+            },
             onMenuKey: onMenuKey,
             focusToken: focusToken,
             focusAtEnd: focusAtEnd
         )
+        .overlay {
+            VStack(spacing: 0) {
+                if scrollOverflow.top {
+                    scrollEdgeFadeGradient(fromOuterEdge: .top)
+                }
+                Spacer(minLength: 0)
+                if scrollOverflow.bottom {
+                    scrollEdgeFadeGradient(fromOuterEdge: .bottom)
+                }
+            }
+            .animation(.easeOut(duration: 0.15), value: scrollOverflow)
+            .allowsHitTesting(false)
+        }
+    }
+
+    private func scrollEdgeFadeGradient(fromOuterEdge edge: Edge) -> some View {
+        let startPoint: UnitPoint = edge == .top ? .top : .bottom
+        let endPoint: UnitPoint = edge == .top ? .bottom : .top
+        return LinearGradient(
+            stops: AppLayout.scrollEdgeFadeStops(color: AppColors.raisedSurface, inverted: true),
+            startPoint: startPoint,
+            endPoint: endPoint
+        )
+        .frame(height: AppLayout.composerScrollEdgeFade)
     }
 }
 
@@ -70,6 +119,7 @@ struct NativeDraftTextViewRepresentable: NSViewRepresentable {
     let onSend: () -> Void
     let onFocusChange: (Bool) -> Void
     let onContentHeightChange: ((CGFloat) -> Void)?
+    var onScrollOverflowChange: ((ComposerScrollOverflowEdges) -> Void)? = nil
     let onMenuKey: ((ComposerMenuKey) -> Bool)?
     let focusToken: Int
     var focusAtEnd: Bool = false
@@ -88,6 +138,7 @@ struct NativeDraftTextViewRepresentable: NSViewRepresentable {
         scrollView.verticalScrollElasticity = .automatic
 
         scrollView.postsFrameChangedNotifications = true
+        scrollView.contentView.postsBoundsChangedNotifications = true
 
         let contentSize = scrollView.contentSize
         // TextKit 2, the platform's text system. AppKit's click-to-place selection is built on
@@ -121,7 +172,7 @@ struct NativeDraftTextViewRepresentable: NSViewRepresentable {
         textView.isAutomaticDashSubstitutionEnabled = false
         textView.isAutomaticSpellingCorrectionEnabled = true
         textView.allowsUndo = true
-        textView.textContainerInset = NSSize(width: 4, height: 6)
+        textView.textContainerInset = NSSize(width: 4, height: 4)
 
         scrollView.documentView = textView
         context.coordinator.textView = textView
@@ -129,9 +180,7 @@ struct NativeDraftTextViewRepresentable: NSViewRepresentable {
         context.coordinator.lastFocusToken = focusToken
         context.coordinator.setupScrollViewObserver(scrollView)
 
-        DispatchQueue.main.async {
-            context.coordinator.measureAndReportHeight()
-        }
+        context.coordinator.scheduleMeasureAndReportHeight()
 
         return scrollView
     }
@@ -174,8 +223,7 @@ struct NativeDraftTextViewRepresentable: NSViewRepresentable {
         // the graph when a conversation switch clears the draft. Apply it after this update.
         context.coordinator.scheduleTextSynchronization()
         if heightMayHaveChanged {
-            let coordinator = context.coordinator
-            DispatchQueue.main.async { coordinator.measureAndReportHeight() }
+            context.coordinator.scheduleMeasureAndReportHeight()
         }
     }
 
@@ -186,10 +234,16 @@ struct NativeDraftTextViewRepresentable: NSViewRepresentable {
         weak var scrollView: NSScrollView?
         var lastFocusToken = 0
         private var textSynchronizationScheduled = false
+        private var layoutMeasurementScheduled = false
+        private var pendingScrollSelectionToVisible = false
         private var heightReportScheduled = false
         private var pendingHeight: CGFloat?
         private var lastReportedHeight: CGFloat?
+        private var overflowReportScheduled = false
+        private var pendingOverflow: ComposerScrollOverflowEdges?
+        private var lastReportedOverflow: ComposerScrollOverflowEdges?
         nonisolated(unsafe) private var frameObserver: (any NSObjectProtocol)?
+        nonisolated(unsafe) private var boundsObserver: (any NSObjectProtocol)?
 
         init(_ parent: NativeDraftTextViewRepresentable) {
             self.parent = parent
@@ -213,6 +267,31 @@ struct NativeDraftTextViewRepresentable: NSViewRepresentable {
                 guard self.lastReportedHeight != height else { return }
                 self.lastReportedHeight = height
                 self.parent.onContentHeightChange?(height)
+            }
+        }
+
+        private func reportScrollOverflow() {
+            let edges: ComposerScrollOverflowEdges
+            if let sv = scrollView, let textView {
+                edges = ComposerScrollOverflowEdges.evaluate(
+                    visibleMinY: sv.contentView.bounds.minY,
+                    visibleHeight: sv.contentView.bounds.height,
+                    documentHeight: textView.frame.height
+                )
+            } else {
+                edges = .none
+            }
+            pendingOverflow = edges
+            guard !overflowReportScheduled else { return }
+            overflowReportScheduled = true
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.overflowReportScheduled = false
+                guard let overflow = self.pendingOverflow else { return }
+                self.pendingOverflow = nil
+                guard self.lastReportedOverflow != overflow else { return }
+                self.lastReportedOverflow = overflow
+                self.parent.onScrollOverflowChange?(overflow)
             }
         }
 
@@ -251,8 +330,27 @@ struct NativeDraftTextViewRepresentable: NSViewRepresentable {
             measureAndReportHeight()
         }
 
+        func scheduleMeasureAndReportHeight(scrollSelectionToVisible: Bool = false) {
+            if scrollSelectionToVisible { pendingScrollSelectionToVisible = true }
+            guard !layoutMeasurementScheduled else { return }
+            layoutMeasurementScheduled = true
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.layoutMeasurementScheduled = false
+                let shouldScroll = self.pendingScrollSelectionToVisible
+                self.pendingScrollSelectionToVisible = false
+                self.measureAndReportHeight()
+                if shouldScroll, let textView = self.textView {
+                    textView.scrollRangeToVisible(textView.selectedRange())
+                }
+            }
+        }
+
         func setupScrollViewObserver(_ sv: NSScrollView) {
             if let obs = frameObserver {
+                NotificationCenter.default.removeObserver(obs)
+            }
+            if let obs = boundsObserver {
                 NotificationCenter.default.removeObserver(obs)
             }
             frameObserver = NotificationCenter.default.addObserver(
@@ -261,13 +359,25 @@ struct NativeDraftTextViewRepresentable: NSViewRepresentable {
                 queue: .main
             ) { [weak self] _ in
                 MainActor.assumeIsolated {
-                    self?.measureAndReportHeight()
+                    self?.scheduleMeasureAndReportHeight()
+                }
+            }
+            boundsObserver = NotificationCenter.default.addObserver(
+                forName: NSView.boundsDidChangeNotification,
+                object: sv.contentView,
+                queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.reportScrollOverflow()
                 }
             }
         }
 
         deinit {
             if let obs = frameObserver {
+                NotificationCenter.default.removeObserver(obs)
+            }
+            if let obs = boundsObserver {
                 NotificationCenter.default.removeObserver(obs)
             }
         }
@@ -278,18 +388,15 @@ struct NativeDraftTextViewRepresentable: NSViewRepresentable {
             if parent.text != textView.string {
                 parent.text = textView.string
             }
-            measureAndReportHeight()
-            textView.scrollRangeToVisible(textView.selectedRange())
+            scheduleMeasureAndReportHeight(scrollSelectionToVisible: true)
         }
 
         /// Marked text is laid out like typed text but sends no `textDidChange`, so a
         /// composition that wraps to a new line must grow the composer here, or the clip view
         /// scrolls the first line out of sight.
         func markedTextDidChange() {
-            guard let textView else { return }
-            measureAndReportHeight()
-            textView.scrollRangeToVisible(textView.selectedRange())
-            if !textView.hasMarkedText() { scheduleTextSynchronization() }
+            scheduleMeasureAndReportHeight(scrollSelectionToVisible: true)
+            if let textView, !textView.hasMarkedText() { scheduleTextSynchronization() }
         }
 
         func textViewDidChangeSelection(_ notification: Notification) {
@@ -315,6 +422,7 @@ struct NativeDraftTextViewRepresentable: NSViewRepresentable {
                     sv.reflectScrolledClipView(sv.contentView)
                 }
                 reportHeight(minHeight)
+                reportScrollOverflow()
                 return
             }
 
@@ -348,6 +456,7 @@ struct NativeDraftTextViewRepresentable: NSViewRepresentable {
             }
 
             reportHeight(calculated)
+            reportScrollOverflow()
         }
     }
 }

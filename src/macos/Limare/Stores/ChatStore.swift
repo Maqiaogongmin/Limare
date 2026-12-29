@@ -356,21 +356,57 @@ final class ChatStore {
             || messages.contains(where: { $0.attachments.contains(where: { $0.kind == .image }) })
     }
 
+    struct ComposerAttachmentTarget: Equatable, Sendable {
+        fileprivate let conversationID: UUID
+        fileprivate let composerID: UUID?
+    }
+
+    func currentAttachmentTarget() -> ComposerAttachmentTarget {
+        ComposerAttachmentTarget(
+            conversationID: viewedConversationID ?? standaloneConversationID,
+            composerID: composerConversationID
+        )
+    }
+
+    private func isCurrentAttachmentTarget(_ target: ComposerAttachmentTarget) -> Bool {
+        (viewedConversationID ?? standaloneConversationID) == target.conversationID
+            && composerConversationID == target.composerID
+    }
+
     /// Consumes a host file only when the picker/drop boundary has already
     /// paired its exact source identity with an invocation admission.
-    func addAttachment(from selection: HostFileSelection) async throws {
+    func addAttachment(from selection: HostFileSelection, target: ComposerAttachmentTarget? = nil) async throws {
+        let resolvedTarget = target ?? currentAttachmentTarget()
+        guard isCurrentAttachmentTarget(resolvedTarget) else { return }
         guard pendingAttachments.count < AttachmentStore.maxPendingAttachments else {
             throw AttachmentStoreError.maxPendingAttachmentsExceeded(AttachmentStore.maxPendingAttachments)
         }
-        let attachment = try await importAttachment(from: selection, conversationID: viewedConversationID ?? standaloneConversationID)
+        let attachment = try await importAttachment(from: selection, conversationID: resolvedTarget.conversationID)
+        guard isCurrentAttachmentTarget(resolvedTarget) else {
+            attachmentStore.deleteAttachment(attachment)
+            return
+        }
         do {
-            try validatePendingTotal(adding: attachment)
+            try addAttachment(attachment)
         } catch {
             attachmentStore.deleteAttachment(attachment)
             throw error
         }
-        pendingAttachments.append(attachment)
-        logs.info("Chat", "Added attachment '\(attachment.filename)' (\(attachment.byteCount) bytes).")
+    }
+
+    func importAttachments(from selections: [HostFileSelection], target: ComposerAttachmentTarget? = nil) async {
+        let resolvedTarget = target ?? currentAttachmentTarget()
+        // Preserve the user's picker order and retain already committed
+        // files if a later selection fails.
+        for selection in selections {
+            guard isCurrentAttachmentTarget(resolvedTarget) else { return }
+            do {
+                try await addAttachment(from: selection, target: resolvedTarget)
+            } catch {
+                guard isCurrentAttachmentTarget(resolvedTarget) else { return }
+                errorMessage = error.localizedDescription
+            }
+        }
     }
 
     /// Stores a file the owner uploaded through Remote Access as an attachment, through the same
@@ -398,7 +434,12 @@ final class ChatStore {
                 hostFileAdmission: selection.admission
             )
             guard case .directUse(let direct, _) = result else {
-                throw ConversionExecutionError(reason: result.attempt.failureReason ?? "Image import could not establish the required representation.", cleanupStatus: result.cleanupStatus)
+                logs.error("Chat", "Image import failed for '\(source.lastPathComponent)': \(result.attempt.failureReason ?? result.attempt.terminalState.rawValue)")
+                throw Self.imageImportError(
+                    for: result,
+                    sourceURL: source,
+                    estimatedBytes: selection.source.representationHint?.estimatedByteCount
+                )
             }
             attachment = try attachmentStore.commitNormalizedImage(direct, originalFilename: source.lastPathComponent)
         } else {
@@ -407,6 +448,36 @@ final class ChatStore {
             attachment = try attachmentStore.saveFile(url: source)
         }
         return attachment
+    }
+
+    static func imageImportError(
+        for result: RepresentationTerminalResult,
+        sourceURL: URL,
+        estimatedBytes: Int64? = nil
+    ) -> Error {
+        switch result {
+        case .overBudget:
+            let fileSize = (try? sourceURL.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init)
+            if let byteCount = fileSize ?? estimatedBytes {
+                return AttachmentStoreError.fileTooLarge(byteCount, maxBytes: AttachmentStore.maxSourceImageBytes)
+            }
+            let maxMB = Int(AttachmentStore.maxSourceImageBytes / 1_048_576)
+            return AttachmentStoreError.unsupportedSource(
+                String(localized: "Image exceeds the \(maxMB) MB limit.")
+            )
+        case .missing:
+            return AttachmentStoreError.fileNotFound(sourceURL.lastPathComponent)
+        case .cancelled:
+            return CancellationError()
+        case .denied:
+            return AttachmentStoreError.unsupportedSource(
+                String(localized: "Unable to read this image file. Check file permissions and try again.")
+            )
+        case .failed, .unsupported, .satisfied, .converted, .directUse:
+            return AttachmentStoreError.unsupportedSource(
+                String(localized: "Unable to import this image. Please select the file again and retry.")
+            )
+        }
     }
 
     // MARK: - @-mentioned images
@@ -503,12 +574,7 @@ final class ChatStore {
         }
         for (index, attachment) in imported.enumerated() {
             do {
-                guard pendingAttachments.count < AttachmentStore.maxPendingAttachments else {
-                    throw AttachmentStoreError.maxPendingAttachmentsExceeded(AttachmentStore.maxPendingAttachments)
-                }
-                try validatePendingTotal(adding: attachment)
-                pendingAttachments.append(attachment)
-                logs.info("Chat", "Added attachment '\(attachment.filename)' (\(attachment.byteCount) bytes).")
+                try addAttachment(attachment)
             } catch {
                 imported[index...].forEach { attachmentStore.deleteAttachment($0) }
                 errorMessage = String(localized: "The image couldn't be attached: \(error.localizedDescription)")
@@ -830,8 +896,6 @@ final class ChatStore {
         conversation.removeAll()
         errorMessage = nil
         browserSessionStore?.resetSession(ownedBy: conversationID)
-        runCoordinator.resetForConversationBoundary(leaving: conversationID)
-        runCoordinator.computerUseAppAuthorization?.forget(conversationID: conversationID)
         runCoordinator.subagents?.conversationCleared(conversationID)
         runCoordinator.backgroundShells.stopAll(for: conversationID)
         if let convStore = conversationStore, let activeID = viewedConversationID {

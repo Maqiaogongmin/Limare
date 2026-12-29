@@ -4,8 +4,13 @@ import Observation
 @MainActor
 @Observable
 final class ConversationStore {
-    private(set) var projects: [ProjectRecord] = []
-    private(set) var conversations: [ConversationRecord] = []
+    private(set) var projects: [ProjectRecord] = [] {
+        didSet { catalogRevision &+= 1 }
+    }
+    private(set) var conversations: [ConversationRecord] = [] {
+        didSet { catalogRevision &+= 1 }
+    }
+    private(set) var catalogRevision: Int = 0
     var activeConversationID: UUID?
     var expandedProjectIDs: Set<UUID> = []
 
@@ -175,13 +180,12 @@ final class ConversationStore {
     }
 
     func searchResults(query: String) -> (projects: [ProjectRecord], conversations: [ConversationRecord]) {
-        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
-            return (unpinnedProjects + pinnedProjects, conversations.filter { !$0.isNativeDelegationChild && !$0.isArchived })
-        }
-        let matchingProjects = projects.filter { $0.name.localizedCaseInsensitiveContains(trimmed) }
-        let matchingConversations = conversations.filter { !$0.isNativeDelegationChild && !$0.isArchived && $0.title.localizedCaseInsensitiveContains(trimmed) }
-        return (matchingProjects, matchingConversations)
+        let results = ConversationSearch.search(
+            query: query,
+            projects: projects,
+            conversations: conversations
+        )
+        return (results.projects, results.conversations.map(\.conversation))
     }
 
     /// Durable explicit creation: no placeholder reuse, selection, defaults or swallowed failures.

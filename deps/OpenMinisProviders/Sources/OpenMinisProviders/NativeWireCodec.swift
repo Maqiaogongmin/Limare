@@ -202,16 +202,29 @@ public enum NativeWireCodec {
         return request
     }
 
+    private static func parseHistoricalToolArguments(_ raw: String) -> [String: Any] {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [:] }
+        if let parsed = (try? JSONSerialization.jsonObject(with: Data(trimmed.utf8))) as? [String: Any] {
+            return parsed
+        }
+        return ["_raw": raw]
+    }
+
     private static func motherMessages(_ rows: [[String: Any]]) throws -> [AgentMessage] {
         var result: [AgentMessage] = []
         for row in rows {
             let role = row["role"] as? String ?? ""
             if role == "system" { continue }
             var parts: [AgentContentPart] = []
-            if let text = row["content"] as? String, !text.isEmpty {
+            if let text = row["content"] as? String {
                 if role == "tool" {
                     parts.append(.toolResult(id: sanitizeToolId(row["tool_call_id"] as? String ?? ""), name: "", content: text, isError: false))
-                } else { parts.append(.text(text)) }
+                } else if !text.isEmpty {
+                    parts.append(.text(text))
+                }
+            } else if role == "tool", row["content"] == nil || row["content"] is NSNull {
+                parts.append(.toolResult(id: sanitizeToolId(row["tool_call_id"] as? String ?? ""), name: "", content: "", isError: false))
             }
             if let content = row["content"] as? [[String: Any]] {
                 for item in content {
@@ -231,8 +244,8 @@ public enum NativeWireCodec {
             }
             for call in row["tool_calls"] as? [[String: Any]] ?? [] {
                 guard let f = call["function"] as? [String: Any], let name = f["name"] as? String,
-                      let raw = f["arguments"] as? String,
-                      let args = try JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any] else { throw NativeWireError.invalidInput }
+                      let raw = f["arguments"] as? String else { throw NativeWireError.invalidInput }
+                let args = parseHistoricalToolArguments(raw)
                 parts.append(.toolUse(id: sanitizeToolId(call["id"] as? String ?? ""), name: name, input: args))
             }
             if !parts.isEmpty { result.append(AgentMessage(role: role == "assistant" ? .assistant : .user, parts: parts, reasoningContent: row["reasoning_content"] as? String)) }
@@ -246,7 +259,7 @@ public enum NativeWireCodec {
             for call in row["tool_calls"] as? [[String: Any]] ?? [] {
                 let f = call["function"] as? [String: Any] ?? [:]
                 if let id = call["id"] as? String, let raw = f["arguments"] as? String {
-                    inputs[sanitizeToolId(id)] = try JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any]
+                    inputs[sanitizeToolId(id)] = parseHistoricalToolArguments(raw)
                 }
             }
         }

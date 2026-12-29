@@ -1,5 +1,7 @@
 import XCTest
 import SQLite3
+import ImageIO
+import UniformTypeIdentifiers
 import OpenMinisProviders
 @testable import Limare
 
@@ -1535,8 +1537,6 @@ final class ProviderUsageTests: XCTestCase {
 
     @MainActor
     func testDynamicBoundaryStrippedOnOpenAIAndStaticPrefixMatchesAcrossWorkspaces() throws {
-        XCTAssertLessThanOrEqual(GenerativeUIPrompt.text.utf8.count, 1_600)
-
         let root = self.root()
         defer { try? FileManager.default.removeItem(at: root) }
         let wsA = root.appendingPathComponent("wsA", isDirectory: true)
@@ -1548,6 +1548,10 @@ final class ProviderUsageTests: XCTestCase {
         let conv = app.conversations.newConversation(workspace: nil)
         let manifestA = app.conversationRuns.buildRuntimeCapabilityManifest(conversationID: conv.id, workspaceURL: wsA)
         let manifestB = app.conversationRuns.buildRuntimeCapabilityManifest(conversationID: conv.id, workspaceURL: wsB)
+        XCTAssertFalse(
+            manifestA.systemPrompt.contains("Emit UI in a ```spec fence"),
+            "Generative UI spec instructions must load on demand via BuiltInGenerativeUISkill rather than resident system prompt."
+        )
 
         let marker = RuntimeCapabilityManifest.dynamicBoundaryMarker
         let rangeA = try XCTUnwrap(manifestA.systemPrompt.range(of: marker))
@@ -1774,6 +1778,114 @@ final class ProviderUsageTests: XCTestCase {
         )
         XCTAssertTrue(unknownMsg.contains("is not an available or deferred tool"))
         XCTAssertFalse(unknownMsg.contains("A deferred tool must be loaded with tool_search"))
+    }
+
+    func testImageNormalizationProbeAndNormalizeHandleExtremeDimensionsAndInvalidData() throws {
+        func makeImageData(width: Int, height: Int, type: UTType) throws -> Data {
+            let cs = CGColorSpaceCreateDeviceRGB()
+            let ctx = try XCTUnwrap(CGContext(
+                data: nil,
+                width: width,
+                height: height,
+                bitsPerComponent: 8,
+                bytesPerRow: 0,
+                space: cs,
+                bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+            ))
+            ctx.setFillColor(red: 0.2, green: 0.4, blue: 0.6, alpha: 1.0)
+            ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
+            let cgImage = try XCTUnwrap(ctx.makeImage())
+            let output = NSMutableData()
+            let dest = try XCTUnwrap(CGImageDestinationCreateWithData(output, type.identifier as CFString, 1, nil))
+            CGImageDestinationAddImage(dest, cgImage, nil)
+            XCTAssertTrue(CGImageDestinationFinalize(dest))
+            return output as Data
+        }
+
+        let largeJPEG = try makeImageData(width: 4096, height: 3072, type: .jpeg)
+        let largeProbe = try ImageNormalizationKernel.probe(largeJPEG)
+        XCTAssertEqual(largeProbe.width, 4096)
+        XCTAssertEqual(largeProbe.height, 3072)
+        let largeNormalized = try ImageNormalizationKernel.normalize(largeJPEG)
+        XCTAssertEqual(largeNormalized.width, 2048)
+        XCTAssertEqual(largeNormalized.height, 1536)
+
+        let extremePNG = try makeImageData(width: 4096, height: 8, type: .png)
+        let extremeProbe = try ImageNormalizationKernel.probe(extremePNG)
+        XCTAssertEqual(extremeProbe.width, 4096)
+        XCTAssertEqual(extremeProbe.height, 8)
+        let extremeNormalized = try ImageNormalizationKernel.normalize(extremePNG)
+        XCTAssertEqual(extremeNormalized.width, 2048)
+
+        XCTAssertThrowsError(try ImageNormalizationKernel.probe(Data("not an image".utf8))) { error in
+            XCTAssertEqual(error as? AttachmentStoreError, .invalidImageData)
+        }
+    }
+
+    func testImageImportErrorMapsTechnicalFailuresToUserFriendlyErrors() {
+        let sourceURL = URL(fileURLWithPath: "/tmp/sample.jpg")
+        let req = RepresentationRequirement(acceptedMIMETypes: ["image/jpeg", "image/png"])
+        let srcRep = RepresentationDescriptor(mimeType: "image/jpeg", epistemicLevel: .declared)
+
+        let failedAttempt = RepresentationAttemptRecord(
+            sourceRepresentation: srcRep,
+            targetRequirement: req,
+            budgetLimits: req.budget,
+            terminalState: .failed,
+            cleanupStatus: .notRequired,
+            failureReason: "Converter applicability probe failed: Unable to decode or normalize image data."
+        )
+        let failedErr = ChatStore.imageImportError(
+            for: .failed(reason: failedAttempt.failureReason!, cleanupStatus: .notRequired, attempt: failedAttempt),
+            sourceURL: sourceURL
+        )
+        XCTAssertEqual(
+            failedErr as? AttachmentStoreError,
+            .unsupportedSource(String(localized: "Unable to import this image. Please select the file again and retry."))
+        )
+        XCTAssertFalse(failedErr.localizedDescription.contains("Converter applicability probe failed"))
+
+        let budgetAttempt = RepresentationAttemptRecord(
+            sourceRepresentation: srcRep,
+            targetRequirement: req,
+            budgetLimits: req.budget,
+            terminalState: .overBudget,
+            cleanupStatus: .notRequired,
+            failureReason: "Source exceeds maxInputBytes"
+        )
+        let budgetErr = ChatStore.imageImportError(
+            for: .overBudget(reason: "over", attempt: budgetAttempt),
+            sourceURL: sourceURL,
+            estimatedBytes: 30 * 1024 * 1024
+        )
+        XCTAssertEqual(
+            budgetErr as? AttachmentStoreError,
+            .fileTooLarge(30 * 1024 * 1024, maxBytes: AttachmentStore.maxSourceImageBytes)
+        )
+
+        let unknownSizeBudgetErr = ChatStore.imageImportError(
+            for: .overBudget(reason: "over", attempt: budgetAttempt),
+            sourceURL: URL(fileURLWithPath: "/no-such-limare-dir/sample.jpg")
+        )
+        let expectedMaxMB = Int(AttachmentStore.maxSourceImageBytes / 1_048_576)
+        XCTAssertEqual(
+            unknownSizeBudgetErr as? AttachmentStoreError,
+            .unsupportedSource(String(localized: "Image exceeds the \(expectedMaxMB) MB limit."))
+        )
+
+        let missingAttempt = RepresentationAttemptRecord(
+            sourceRepresentation: srcRep,
+            targetRequirement: req,
+            budgetLimits: req.budget,
+            terminalState: .missing,
+            cleanupStatus: .notRequired,
+            failureReason: "missing"
+        )
+        let missingErr = ChatStore.imageImportError(
+            for: .missing(reason: "missing", attempt: missingAttempt),
+            sourceURL: sourceURL
+        )
+        XCTAssertEqual(missingErr as? AttachmentStoreError, .fileNotFound("sample.jpg"))
     }
 
     @MainActor
@@ -2007,6 +2119,125 @@ final class ProviderUsageTests: XCTestCase {
         XCTAssertFalse(tools.contains("update"))
         XCTAssertFalse(tools.contains("save"))
         XCTAssertFalse(tools.contains("delete"))
+    }
+
+    func testRequiredCompletedMutationToolsIncludesAllCompletedRecordedFileTools() {
+        let writeCall = ToolCallRecord(providerCallID: "c1", name: "file_write", input: #"{"path":"a.swift"}"#, state: .completed, output: "ok")
+        let editCall = ToolCallRecord(providerCallID: "c2", name: "file_edit", input: #"{"path":"b.swift"}"#, state: .completed, output: "ok")
+        let copyCall = ToolCallRecord(
+            providerCallID: "c3",
+            name: "attachment_copy",
+            input: #"{"source":"limare://attachments/design.png"}"#,
+            state: .completed,
+            output: #"{"path":".limare-input/design.png"}"#
+        )
+        let failedCopy = ToolCallRecord(
+            providerCallID: "c4",
+            name: "attachment_copy",
+            input: #"{"source":"limare://attachments/fail.png"}"#,
+            state: .failed,
+            output: ""
+        )
+        let readCall = ToolCallRecord(providerCallID: "c5", name: "file_read", input: #"{"path":"c.swift"}"#, state: .completed, output: "ok")
+        let messages = [
+            ChatMessage(role: .assistant, content: "", state: .complete, toolCalls: [writeCall, editCall, copyCall, failedCopy, readCall], resolvedProviderID: UUID())
+        ]
+        let required = ContextCompactionSourceBuilder.requiredCompletedMutationTools(in: messages)
+        XCTAssertEqual(required, Set(["file_write", "file_edit", "attachment_copy"]))
+        XCTAssertFalse(required.contains("file_read"))
+
+        let failedOnly = ContextCompactionSourceBuilder.requiredCompletedMutationTools(in: [
+            ChatMessage(role: .assistant, content: "", state: .complete, toolCalls: [failedCopy, readCall], resolvedProviderID: UUID())
+        ])
+        XCTAssertTrue(failedOnly.isEmpty)
+    }
+
+    @MainActor
+    func testAttachmentCopyCompactionValidationAndAnchors() async throws {
+        final class StubCompactionTransport: ContextSemanticCompactionTransport, @unchecked Sendable {
+            private let lock = NSLock()
+            private var nextText: String
+
+            init(nextText: String) {
+                self.nextText = nextText
+            }
+
+            func setNextText(_ text: String) {
+                lock.withLock { nextText = text }
+            }
+
+            func executeCompaction(
+                request: SemanticCompactorWireRequest,
+                cancellationHandle: ProviderStreamCancellationHandle?
+            ) async throws -> SemanticCompactorWireResponse {
+                SemanticCompactorWireResponse(text: lock.withLock { nextText })
+            }
+        }
+
+        let root = self.root()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let logs = DebugLogStore(storageRootURL: root)
+        let transport = StubCompactionTransport(nextText: "已复制到 design.png")
+        let compactor = ContextSemanticCompactor(transport: transport, logs: logs)
+        let model = ProviderModel(id: "m", displayName: "M", baseContextWindow: 128_000, baseMaxOutputTokens: 4_096)
+        let options = ChatInferenceOptions(model: model)
+
+        let copyCall = ToolCallRecord(
+            providerCallID: "copy-1",
+            name: "attachment_copy",
+            input: #"{"source":"limare://attachments/design.png"}"#,
+            state: .completed,
+            output: #"{"path":".limare-input/design.png"}"#
+        )
+        let messages = [
+            ChatMessage(role: .user, content: "Copy the mockup"),
+            ChatMessage(role: .assistant, content: "", state: .complete, toolCalls: [copyCall], resolvedProviderID: UUID())
+        ]
+
+        let zhSummary = try await compactor.compact(
+            previousSummary: nil,
+            messages: messages,
+            candidateOptions: options,
+            candidateProviderID: "p",
+            candidateModelID: "m",
+            apiKey: nil,
+            extraHeaders: [:],
+            secrets: []
+        )
+        XCTAssertEqual(zhSummary, "已复制到 design.png")
+
+        transport.setNextText("copied design.png into workspace")
+        let enSummary = try await compactor.compact(
+            previousSummary: nil,
+            messages: messages,
+            candidateOptions: options,
+            candidateProviderID: "p",
+            candidateModelID: "m",
+            apiKey: nil,
+            extraHeaders: [:],
+            secrets: []
+        )
+        XCTAssertEqual(enSummary, "copied design.png into workspace")
+
+        transport.setNextText("User provided a mockup.")
+        do {
+            _ = try await compactor.compact(
+                previousSummary: nil,
+                messages: messages,
+                candidateOptions: options,
+                candidateProviderID: "p",
+                candidateModelID: "m",
+                apiKey: nil,
+                extraHeaders: [:],
+                secrets: []
+            )
+            XCTFail("Expected epistemicValidationFailed when completion fact is omitted")
+        } catch let error as SemanticCompactionError {
+            XCTAssertEqual(error, .epistemicValidationFailed("Completed mutation tool fact missing for: attachment_copy"))
+        }
+
+        let anchors = ContextLifecycle.postCompactAnchors(prefix: messages[...])
+        XCTAssertTrue(anchors.contains("- .limare-input/design.png (attachment_copy)"), "Anchors: \(anchors)")
     }
 
     func testInitialWorkingSetSoftReductionSkipsNegligibleBatchOn1MModel() {

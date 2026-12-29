@@ -6,6 +6,7 @@
 import CoreText
 import Foundation
 import Litext
+import LitextAnimation
 import LRUCache
 
 #if canImport(UIKit)
@@ -143,6 +144,14 @@ final class InlineCodeBackground: NSObject {
 /// also gives any label it is handed without a renderer of its own, so a
 /// subclass is free to return a layout of its own from `makeTextLayout(_:)`.
 open class MarkdownTextLabelView: TextLabelView {
+    #if canImport(AppKit)
+        var linkMenuProvider: ((LinkPayload) -> NSMenu?)?
+
+        override open func menu(for event: NSEvent) -> NSMenu? {
+            markdownLinkContextMenu(for: event, provider: linkMenuProvider) ?? super.menu(for: event)
+        }
+    #endif
+
     override public init(frame: CGRect) {
         super.init(frame: frame)
         lineRenderer = InlineCodeLineRenderer()
@@ -153,6 +162,48 @@ open class MarkdownTextLabelView: TextLabelView {
         fatalError("init(coder:) has not been implemented")
     }
 }
+
+/// An animatable label that supports host-provided link context menus on AppKit.
+open class MarkdownStreamLabelView: LTXAnimatableLabel {
+    #if canImport(AppKit)
+        var linkMenuProvider: ((LinkPayload) -> NSMenu?)?
+
+        override open func menu(for event: NSEvent) -> NSMenu? {
+            markdownLinkContextMenu(for: event, provider: linkMenuProvider) ?? super.menu(for: event)
+        }
+    #endif
+}
+
+#if canImport(AppKit)
+    @MainActor
+    protocol LinkMenuProvidingLabel: AnyObject {
+        var linkMenuProvider: ((LinkPayload) -> NSMenu?)? { get set }
+    }
+
+    extension MarkdownTextLabelView: LinkMenuProvidingLabel {}
+    extension MarkdownStreamLabelView: LinkMenuProvidingLabel {}
+
+    extension TextLabelView {
+        func markdownLinkContextMenu(for event: NSEvent, provider: ((LinkPayload) -> NSMenu?)?) -> NSMenu? {
+            guard let provider else { return nil }
+            let point = convert(event.locationInWindow, from: nil)
+            guard !selectionContains(point),
+                  let region = highlightRegion(at: point),
+                  region.kind == .link,
+                  let linkValue = region.attributes[.link]
+            else { return nil }
+            let payload: LinkPayload
+            if let url = linkValue as? URL {
+                payload = .url(url)
+            } else if let string = linkValue as? String {
+                payload = .string(string)
+            } else {
+                return nil
+            }
+            return provider(payload)
+        }
+    }
+#endif
 
 /// Draws each inline code span on its pill, behind the line's glyphs.
 ///

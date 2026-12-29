@@ -125,6 +125,8 @@ final class AgentLoopEngine {
         // requested again, once, with the model's own limit (`EffectiveContextLimits.escalatedOutputLimit`).
         var escalatedOutputLimit: Int?
         var outputRoom: Int?
+        var didRetryInvalidSpec = false
+        var pendingSpecRepairMessages: [ChatRequestMessage] = []
 
         while true {
             try Task.checkCancellation()
@@ -177,6 +179,10 @@ final class AgentLoopEngine {
                 let working = try await workingContextProvider(systemPrompt)
                 conversation = working.messages
                 outputRoom = working.outputRoom
+            }
+            if !pendingSpecRepairMessages.isEmpty {
+                conversation.append(contentsOf: pendingSpecRepairMessages)
+                pendingSpecRepairMessages = []
             }
             var requestOptions = options
             if disableToolCallsProvider?() == true {
@@ -337,6 +343,7 @@ final class AgentLoopEngine {
                 escalatedOutputLimit = raised
                 continue
             }
+            var seenCallIDs: Set<String> = []
             var orderedToolCalls = try accumulators.keys.sorted().map { index -> (Int, ProviderToolCall) in
                 guard let accumulator = accumulators[index],
                       !accumulator.id.isEmpty,
@@ -346,11 +353,17 @@ final class AgentLoopEngine {
                     }
                     throw ProviderClientError.incompleteToolCall("Provider returned an incomplete tool call.")
                 }
+                guard seenCallIDs.insert(accumulator.id).inserted else {
+                    throw ProviderClientError.incompleteToolCall("Provider returned duplicate tool call id '\(accumulator.id)' in the same turn.")
+                }
+                let normalizedArguments = (!isOutputTruncated && accumulator.arguments.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    ? "{}"
+                    : accumulator.arguments
                 return (
                     index,
                     ProviderToolCall(
                         id: accumulator.id,
-                        function: .init(name: accumulator.name, arguments: accumulator.arguments),
+                        function: .init(name: accumulator.name, arguments: normalizedArguments),
                         finishReason: currentFinishReason,
                         reachedOutputTokenLimit: reachedOutputLimit
                     )
@@ -383,6 +396,24 @@ final class AgentLoopEngine {
                 }
                 throw AssistantTurnError(outcome: outcome, partialText: currentContent,
                     reasoning: currentReasoning, diagnostics: diagBox.diagnostics, finishReason: currentFinishReason)
+            }
+            if toolCalls.isEmpty,
+               !didRetryInvalidSpec,
+               let specError = GenerativeSpecValidator.validationError(in: currentContent) {
+                didRetryInvalidSpec = true
+                observer?.onAssistantTurnDiscarded()
+                let repairPrompt = """
+                Your previous ```spec block failed validation and cannot render:
+                \(specError)
+
+                Fix the ```spec JSON patch lines and return the corrected complete reply. Remember: /root must be a string element key (e.g. "main") defined under /elements/<key>, every child key must exist in /elements, and only allowed components may be used.
+                The user never saw the failed draft—answer naturally as a clean first reply without mentioning any fix, retry, or validation error.
+                """
+                pendingSpecRepairMessages = [
+                    .assistant(content: currentContent),
+                    ChatRequestMessage(role: "user", content: repairPrompt)
+                ]
+                continue
             }
             observer?.onAssistantMessageCompleted(
                 content: currentContent,

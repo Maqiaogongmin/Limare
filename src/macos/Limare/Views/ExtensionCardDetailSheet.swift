@@ -22,8 +22,7 @@ struct ExtensionCardDetailSheet: View {
         ExtensionCardProjection.build(
             skills: appState.skills,
             mcp: appState.mcp,
-            hooks: appState.hooks,
-            computerUse: appState.computerUseActivation
+            hooks: appState.hooks
         ).first(where: { $0.id == cardID })
     }
 
@@ -91,10 +90,6 @@ struct ExtensionCardDetailSheet: View {
                         }
 
                         descriptionSection(for: card)
-
-                        if card.origin == .builtInComputerUse {
-                            computerUsePermissionsSection
-                        }
 
                         if !card.linkedMCPServers.isEmpty || card.primarySkill != nil {
                             ingredientsSection(for: card)
@@ -178,24 +173,7 @@ struct ExtensionCardDetailSheet: View {
 
     @ViewBuilder
     private func headerActionButton(for card: ExtensionCardItem) -> some View {
-        if card.origin == .builtInComputerUse {
-            switch appState.computerUseActivation.capabilityStatus {
-            case .needsScreenRecording:
-                Button("Open System Settings…") {
-                    PrivacySettingsOpener.openScreenRecordingSettings()
-                }
-                .buttonStyle(.settingsOutline)
-                .controlSize(.small)
-            case .needsAccessibility:
-                Button("Open System Settings…") {
-                    AccessibilitySettingsOpener.openAccessibilitySettings()
-                }
-                .buttonStyle(.settingsOutline)
-                .controlSize(.small)
-            default:
-                EmptyView()
-            }
-        } else if let authTarget = firstAuthRequiredMCP(in: card.linkedMCPServers) {
+        if let authTarget = firstAuthRequiredMCP(in: card.linkedMCPServers) {
             let status = appState.mcp.status(for: authTarget.id)
             let isOAuth = status == .signInRequired || appState.mcp.usesOAuth(serverID: authTarget.id)
             let label = isOAuth
@@ -289,49 +267,6 @@ struct ExtensionCardDetailSheet: View {
             }
             .padding(AppSpacing.medium)
         }
-    }
-
-    private var computerUsePermissionsSection: some View {
-        SettingsSection(title: "macOS Permissions") {
-            VStack(spacing: 0) {
-                permissionRow(
-                    title: String(localized: "Screen Recording"),
-                    granted: appState.screenRecordingPermission.authorizationStatus() == .authorized,
-                    action: { PrivacySettingsOpener.openScreenRecordingSettings() }
-                )
-                SettingsDivider()
-                permissionRow(
-                    title: String(localized: "Accessibility"),
-                    granted: appState.accessibilityPermission.authorizationStatus() == .authorized,
-                    action: { AccessibilitySettingsOpener.openAccessibilitySettings() }
-                )
-            }
-        }
-    }
-
-    private func permissionRow(title: String, granted: Bool, action: @escaping () -> Void) -> some View {
-        HStack(spacing: AppSpacing.small) {
-            Circle()
-                .fill(granted ? AppColors.statusSuccess : AppColors.statusWarning)
-                .frame(width: 8, height: 8)
-            Text(title)
-                .font(AppTypography.interface)
-                .foregroundStyle(AppColors.textPrimary)
-            Spacer()
-            if granted {
-                Text("Granted")
-                    .font(AppTypography.interfaceSecondary)
-                    .foregroundStyle(AppColors.positiveText)
-            } else {
-                Button("Open System Settings") {
-                    action()
-                }
-                .buttonStyle(.settingsOutline)
-                .controlSize(.small)
-            }
-        }
-        .padding(.horizontal, AppSpacing.medium)
-        .padding(.vertical, AppSpacing.small)
     }
 
     // MARK: - Ingredients
@@ -497,9 +432,8 @@ struct ExtensionCardDetailSheet: View {
     private func isUserWritableSkill(_ skill: Skill) -> Bool {
         let path = skill.directoryURL.standardizedFileURL.path
         let root = skill.location.rootURL.standardizedFileURL.path
-        let builtIn = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(".gemini/antigravity/builtin/skills").standardizedFileURL.path
-        return root != builtIn && path.hasPrefix(root + "/") && FileManager.default.isWritableFile(atPath: path)
+        let appBuiltIn = SkillScanner.builtInSkillsRoot().standardizedFileURL.path
+        return root != appBuiltIn && path.hasPrefix(root + "/") && FileManager.default.isWritableFile(atPath: path)
     }
 
     private func uninstallSkill(_ skill: Skill) {

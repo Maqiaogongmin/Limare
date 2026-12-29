@@ -80,6 +80,7 @@ enum BuiltInToolCatalog {
         BuiltInToolDescriptor(
             name: "conversation_read",
             isConcurrencySafe: true,
+            defaultDeferred: true,
             subagentPolicy: .researchAndCoding,
             undoCategory: .nonProject
         ),
@@ -99,6 +100,7 @@ enum BuiltInToolCatalog {
         ),
         BuiltInToolDescriptor(
             name: "attachment_copy",
+            isMutationSensitive: true,
             defaultDeferred: true,
             subagentPolicy: .codingOnly,
             undoCategory: .recordedFile
@@ -154,17 +156,14 @@ enum BuiltInToolCatalog {
         ),
         BuiltInToolDescriptor(
             name: "ask_user_question",
+            defaultDeferred: true,
             subagentPolicy: .excludedFromChildren,
             undoCategory: .nonProject
         ),
         BuiltInToolDescriptor(
             name: "browser_use",
+            defaultDeferred: true,
             subagentPolicy: .codingOnly,
-            undoCategory: .externalEffect
-        ),
-        BuiltInToolDescriptor(
-            name: "computer_use",
-            subagentPolicy: .excludedFromChildren,
             undoCategory: .externalEffect
         ),
         BuiltInToolDescriptor(

@@ -11,7 +11,7 @@ import { refreshPicker, closePicker } from './picker.js';
 import { closeViewer } from './views/files.js';
 import { closeConversationActions } from './views/conversation-actions.js';
 
-const PROTOCOL_VERSION = 12;
+const PROTOCOL_VERSION = 13;
 window.limareStarted = true; // every module loaded; boot.js stands down
 
 const app = document.getElementById('app');
@@ -36,8 +36,8 @@ function composerFor(id) {
 function route() {
   const hash = location.hash || '#/';
   if (hash === '#/archive') return { name: 'archive' };
-  const match = hash.match(/^#\/c\/([0-9A-Fa-f-]{36})$/);
-  if (match) return { name: 'conversation', id: match[1].toUpperCase() };
+  const match = hash.match(/^#\/c\/([0-9A-Fa-f-]{36})(?:\?msg=([0-9A-Fa-f-]{36}))?$/);
+  if (match) return { name: 'conversation', id: match[1].toUpperCase(), messageID: match[2] ? match[2].toUpperCase() : null };
   return { name: 'list' };
 }
 
@@ -72,7 +72,7 @@ function render() {
     return;
   }
   store.setOpen(current.id);
-  view = new ConversationView({ store, connection, conversationID: current.id, composer: composerFor(current.id) });
+  view = new ConversationView({ store, connection, conversationID: current.id, composer: composerFor(current.id), targetMessageID: current.messageID });
   renderQuestion(view.questionSlot, store, connection);
   app.append(view.element);
   if (connection.isLive) openConversation(current.id);
@@ -122,10 +122,10 @@ store.addEventListener('hello', () => {
   setTimeout(loadMarkdown, 1000);
 });
 store.addEventListener('list', () => {
-  if (route().name !== 'conversation') listView?.renderGroups();
+  if (route().name !== 'conversation') listView?.onDataChanged();
   view?.updateSummary();
 });
-store.addEventListener('archive', () => { if (route().name === 'archive') listView?.renderGroups(); });
+store.addEventListener('archive', () => { if (route().name === 'archive') listView?.onDataChanged(); });
 store.addEventListener('catalog', () => {
   for (const composer of composers()) composer.render();
   refreshPicker();

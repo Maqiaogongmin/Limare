@@ -6319,6 +6319,18 @@
         }
       }
     },
+    "Context" : {
+      "comment" : "Remote Access page (RemoteWeb)",
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "上下文"
+          }
+        }
+      }
+    },
     "Context Limit" : {
       "localizations" : {
         "zh-Hans" : {
@@ -6768,6 +6780,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "复制检查命令"
+          }
+        }
+      }
+    },
+    "Copy Link" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "复制链接"
           }
         }
       }
@@ -11461,6 +11483,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "图片输出"
+          }
+        }
+      }
+    },
+    "Image exceeds the %lld MB limit." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "图片超过 %lld MB 限制。"
           }
         }
       }
@@ -16305,6 +16337,16 @@
         }
       }
     },
+    "Open Link" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "打开链接"
+          }
+        }
+      }
+    },
     "Open Local Folder" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -20440,6 +20482,18 @@
         }
       }
     },
+    "Scroll to bottom" : {
+      "comment" : "Remote Access page (RemoteWeb)",
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "回到底部"
+          }
+        }
+      }
+    },
     "Search" : {
       "localizations" : {
         "zh-Hans" : {
@@ -21354,6 +21408,18 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "自任务从 %@ 开始以来"
+          }
+        }
+      }
+    },
+    "Site" : {
+      "comment" : "Remote Access page (RemoteWeb)",
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "站点"
           }
         }
       }
@@ -25809,6 +25875,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "无法显示图片"
+          }
+        }
+      }
+    },
+    "Unable to import this image. Please select the file again and retry." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "图片导入失败，请重新选择文件后重试。"
+          }
+        }
+      }
+    },
+    "Unable to read this image file. Check file permissions and try again." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法读取该图片文件，请检查文件权限后重试。"
           }
         }
       }

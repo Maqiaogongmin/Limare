@@ -51,14 +51,15 @@ struct MCPRuntimeTests {
         try check(systemMessage().contains("# MCP SERVER INSTRUCTIONS") && systemMessage().contains("## fixture\n\(fixtureInstructions)"),
                   "a connected server's instructions are in the provider request")
         // Deferred behind tool_search, the server's tools are still offered, so its instructions stay.
-        let many = (0...ConversationRunCoordinator.mcpDeferralThreshold).map {
-            MCPTool(serverID: "deferred", name: "t\($0)", description: "", inputSchema: AnyCodable.defaultObjectSchema)
-        }
+        let singleDeferred = [
+            MCPTool(serverID: "deferred", name: "t0", description: "", inputSchema: AnyCodable.defaultObjectSchema)
+        ]
         try store.addOrUpdate(MCPServerConfig(id: "deferred", command: "true"))
         store.simulateDiscoveryForTesting(serverID: "deferred", generation: store.connectionGenerationForTesting(serverID: "deferred"),
-                                          tools: many, instructions: String(repeating: "x", count: ConversationRunCoordinator.mcpServerInstructionsLimit + 10))
+                                          tools: singleDeferred, instructions: String(repeating: "x", count: ConversationRunCoordinator.mcpServerInstructionsLimit + 10))
         let deferredPrompt = systemMessage()
-        try check(deferredPrompt.contains("# DEFERRED TOOLS") && deferredPrompt.contains("## deferred\n")
+        try check(deferredPrompt.contains("# DEFERRED TOOLS") && deferredPrompt.contains("mcp__deferred__t0")
+                  && deferredPrompt.contains("## deferred\n")
                   && deferredPrompt.contains("[Instructions truncated: showing \(ConversationRunCoordinator.mcpServerInstructionsLimit) of \(ConversationRunCoordinator.mcpServerInstructionsLimit + 10) characters.]"),
                   "deferred servers keep their instructions, bounded with a truncation note")
         store.setEnabled(false, for: "deferred")

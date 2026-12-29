@@ -193,7 +193,7 @@ final class CodeView: PlatformView {
     lazy var languageLabel: BarTextLabel = .init()
     /// Animates streamed code only while a `MarkdownStreamView` gives it an
     /// animator; until then it draws exactly like a plain label.
-    lazy var textView: LTXAnimatableLabel = .init()
+    lazy var textView: MarkdownStreamLabelView = .init()
     lazy var lineNumberView: LineNumberView = .init()
 
     override init(frame: CGRect) {

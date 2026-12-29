@@ -122,15 +122,18 @@ private final class ShellExecution: @unchecked Sendable {
 
         switch request.boundary {
         case .primaryInteractive:
+            // Align zsh globbing with POSIX/Bash (nonomatch) so unmatched globs pass literally
+            // instead of aborting commands like `rm -f *.tmp` or unquoted URLs/brackets.
+            let shellArguments = ["-o", "nonomatch", "-c", request.command]
             if request.unconfined {
                 // Full access or an approved escalation runs with no Seatbelt profile at all, as
                 // Codex's danger-full-access and Claude Code's unsandboxed commands do. Any profile,
                 // even one that only denies a few roots, makes the process sandboxed, and macOS then
                 // refuses it a sandbox of its own: swift build, xcodebuild and sandbox-exec fail.
                 process.executableURL = URL(fileURLWithPath: "/bin/zsh")
-                process.arguments = ["-c", request.command]
+                process.arguments = shellArguments
             } else {
-                let launch = try MCPExecutionPolicy.launch(executable: "/bin/zsh", arguments: ["-c", request.command], workspace: request.writableRoot)
+                let launch = try MCPExecutionPolicy.launch(executable: "/bin/zsh", arguments: shellArguments, workspace: request.writableRoot)
                 process.executableURL = launch.0
                 process.arguments = launch.1
             }

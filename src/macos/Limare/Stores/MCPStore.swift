@@ -29,6 +29,7 @@ final class MCPStore {
     private(set) var operationReceipts: [MCPHostOperationReceipt] = []
     /// SDK OAuth stays closed until the official SDK meets the blueprint's OAuth gate items.
     nonisolated static let oauthAdmitted = false
+    static let builtInCuaDriverSeededKey = "mcp.builtInCuaDriverSeededV1"
 
     @ObservationIgnored private var controlRecords: (any MCPControlRecordStoring)?
     @ObservationIgnored private var authorityLease: MCPAuthorityLease?
@@ -544,6 +545,45 @@ final class MCPStore {
             }
             return list.filter { !$0.isEmpty }
         }.value
+    }
+
+    /// Idempotently seeds the built-in `cua-driver` stdio MCP server once when authority is ready.
+    /// Returns the seeded `enabled` state when newly added, or `nil` when already seeded/present/unavailable.
+    @discardableResult
+    func seedBuiltInCuaDriverIfNeeded(
+        defaults: UserDefaults = .standard,
+        preferenceFileURL: URL? = nil
+    ) -> Bool? {
+        guard authorityState == .ready else { return nil }
+        guard !defaults.bool(forKey: Self.builtInCuaDriverSeededKey) else { return nil }
+        if servers.contains(where: { $0.id == BuiltInComputerUseSkill.mcpServerID }) {
+            defaults.set(true, forKey: Self.builtInCuaDriverSeededKey)
+            return nil
+        }
+        var initialEnabled = true
+        if let preferenceFileURL,
+           fileManager.fileExists(atPath: preferenceFileURL.path),
+           let data = try? Data(contentsOf: preferenceFileURL),
+           let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let legacyEnabled = json["isEnabled"] as? Bool {
+            initialEnabled = legacyEnabled
+        }
+        let config = MCPServerConfig(
+            id: BuiltInComputerUseSkill.mcpServerID,
+            note: String(localized: "Built-in macOS desktop automation server (prefers external CuaDriver.app / PATH binary, falls back to bundled helper)."),
+            enabled: initialEnabled,
+            command: BuiltInComputerUseSkill.mcpServerID,
+            args: BuiltInComputerUseSkill.defaultMCPArgs,
+            startupTimeoutSeconds: 30
+        )
+        do {
+            try addOrUpdate(config)
+            defaults.set(true, forKey: Self.builtInCuaDriverSeededKey)
+            return initialEnabled
+        } catch {
+            logs.error("MCP", "Failed to seed built-in cua-driver server: \(error.localizedDescription)")
+            return nil
+        }
     }
 
     // MARK: - Refresh Task Lifecycle Launcher

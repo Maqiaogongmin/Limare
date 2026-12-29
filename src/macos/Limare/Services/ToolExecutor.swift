@@ -152,8 +152,6 @@ final class ToolExecutor {
     private var resourceConversionPolicies: ResourceConversionConsumerPolicies?
     var imageDataReader: @Sendable (URL) throws -> Data = { try Data(contentsOf: $0) }
     var memoryCapacityReader: (URL) throws -> String = { try String(contentsOf: $0, encoding: .utf8) }
-    private(set) var computerUseV2Engine: ComputerUseV2Engine?
-    var runAuthorityResolver: (@Sendable () async -> Bool)?
     private let isSkillFile: (@MainActor (URL, URL?) -> Bool)?
     private let onSkillDirectoryModified: (@MainActor (URL?) -> Void)?
     private var onExtensionUsed: (@MainActor (ExtensionUsageEvent) -> Void)?
@@ -161,7 +159,6 @@ final class ToolExecutor {
     enum ExtensionUsageEvent: Sendable {
         case skillFileRead(url: URL, workspaceURL: URL?)
         case mcpTool(serverID: String)
-        case computerUse
     }
 
     func setExtensionUsageHandler(_ handler: (@MainActor (ExtensionUsageEvent) -> Void)?) {
@@ -200,7 +197,6 @@ final class ToolExecutor {
         conversationRecordResolver: (@MainActor (UUID) -> (record: ConversationRecord, summary: String?)?)? = nil,
         representationResolver: RepresentationResolver? = nil,
         resourceConversionPolicies: ResourceConversionConsumerPolicies? = nil,
-        runAuthorityResolver: (@Sendable () async -> Bool)? = nil,
         isSkillFile: (@MainActor (URL, URL?) -> Bool)? = nil,
         onSkillDirectoryModified: (@MainActor (URL?) -> Void)? = nil
     ) {
@@ -232,17 +228,8 @@ final class ToolExecutor {
         self.conversationRecordResolver = conversationRecordResolver
         self.representationResolver = representationResolver
         self.resourceConversionPolicies = resourceConversionPolicies
-        self.runAuthorityResolver = runAuthorityResolver
         self.isSkillFile = isSkillFile
         self.onSkillDirectoryModified = onSkillDirectoryModified
-    }
-
-    func setComputerUseV2Engine(_ engine: ComputerUseV2Engine?) {
-        self.computerUseV2Engine = engine
-    }
-
-    func setRunAuthorityResolver(_ resolver: (@Sendable () async -> Bool)?) {
-        self.runAuthorityResolver = resolver
     }
 
     func setRepresentationResolver(_ resolver: RepresentationResolver) {
@@ -318,7 +305,6 @@ final class ToolExecutor {
             conversationRecordResolver: self.conversationRecordResolver,
             representationResolver: self.representationResolver,
             resourceConversionPolicies: self.resourceConversionPolicies,
-            runAuthorityResolver: self.runAuthorityResolver,
             isSkillFile: self.isSkillFile,
             onSkillDirectoryModified: self.onSkillDirectoryModified
         )
@@ -329,7 +315,6 @@ final class ToolExecutor {
         scoped.scheduler = scheduler
         scoped.backgroundShells = backgroundShells
         scoped.isUnattendedRun = isUnattendedRun
-        scoped.setComputerUseV2Engine(self.computerUseV2Engine)
         scoped.setExtensionUsageHandler(self.onExtensionUsed)
         return scoped
     }
@@ -406,7 +391,8 @@ final class ToolExecutor {
         }
         func withHookContext(_ outcome: ToolExecutionOutcome) -> ToolExecutionOutcome {
             guard !hookContexts.isEmpty else { return outcome }
-            return outcome.appendingText("\n\n<system-reminder>\n" + hookContexts.joined(separator: "\n\n") + "\n</system-reminder>")
+            let suffix = "\n\n<system-reminder>\n" + hookContexts.joined(separator: "\n\n") + "\n</system-reminder>"
+            return outcome.appendingText(suffix, hookContextSuffix: suffix)
         }
         let trackedUpdate: UpdateHandler = { update in
             latestApproval = update.approvalState
@@ -491,8 +477,6 @@ final class ToolExecutor {
                     outcome = try await executeToolResultRead(call, onUpdate: trackedUpdate)
                 case "conversation_read":
                     outcome = try await executeConversationRead(call, onUpdate: trackedUpdate)
-                case "computer_use":
-                    outcome = try await executeComputerUse(call, onUpdate: trackedUpdate)
                 case "mcp_manage":
                     outcome = try await executeMCPManage(call, onUpdate: trackedUpdate)
                 case "schedule_manage":
@@ -1705,15 +1689,22 @@ final class ToolExecutor {
                 "count": result.results.count,
                 "results": result.results
             ]
+            var hints: [String] = []
             if result.truncated || result.perFileTruncatedFiles > 0 {
                 object["truncated"] = true
                 if result.perFileTruncatedFiles > 0 && !result.truncated {
-                    object["truncation_hint"] = "\(result.perFileTruncatedFiles) file(s) capped at \(ResearchFileService.defaultMaxMatchesPerFile) matches per file; narrow path to a single file for all matches."
+                    hints.append("\(result.perFileTruncatedFiles) file(s) capped at \(ResearchFileService.defaultMaxMatchesPerFile) matches per file; narrow path to a single file for all matches.")
                 } else if result.perFileTruncatedFiles > 0 {
-                    object["truncation_hint"] = "Showing first \(result.results.count) matches (capped at \(ResearchFileService.defaultMaxMatchesPerFile) per file); narrow path or query for more."
+                    hints.append("Showing first \(result.results.count) matches (capped at \(ResearchFileService.defaultMaxMatchesPerFile) per file); narrow path or query for more.")
                 } else {
-                    object["truncation_hint"] = "Showing first \(result.results.count) matches; narrow path or query for more."
+                    hints.append("Showing first \(result.results.count) matches; narrow path or query for more.")
                 }
+            }
+            if mode == "content" && contextLines > ResearchFileService.maxAllowedContextLines {
+                hints.append("context_lines capped at \(ResearchFileService.maxAllowedContextLines) (requested \(contextLines)); use file_read(offset, limit) for larger ranges.")
+            }
+            if !hints.isEmpty {
+                object["truncation_hint"] = hints.joined(separator: " ")
             }
             return Self.jsonString(object)
         }
@@ -3813,153 +3804,6 @@ final class ToolExecutor {
         onUpdate(.init(state: .completed, approvalState: .notRequired, output: payload))
         logs.info("Tool", "conversation_read retrieved \(serializedMessages.count) messages [\(startIndex)..<\(endIndex)] of \(total) from \(targetID.uuidString.prefix(8))")
         return ToolExecutionOutcome(content: payload, isError: false, approvalState: .notRequired, durationMilliseconds: duration)
-    }
-
-    private func executeComputerUse(
-        _ call: ProviderToolCall,
-        onUpdate: @escaping UpdateHandler
-    ) async throws -> ToolExecutionOutcome {
-        // Stage 10: Sole active production route: v0.2 ComputerUseV2Engine (C2 Direct MCP)
-        guard let v2Engine = computerUseV2Engine else {
-            throw ToolExecutorError.unknownTool("computer_use: v0.2 production engine unavailable")
-        }
-        return try await executeComputerUseV2(call, engine: v2Engine, onUpdate: onUpdate)
-    }
-
-    private func executeComputerUseV2(
-        _ call: ProviderToolCall,
-        engine: ComputerUseV2Engine,
-        onUpdate: @escaping UpdateHandler
-    ) async throws -> ToolExecutionOutcome {
-        guard let scope = hookExecutionScope,
-              let authorityResolver = self.runAuthorityResolver else {
-            let message = "Computer Use requires an authoritative scoped Run with active conversationID, runID, and runAuthorityResolver."
-            let payload = jsonString([
-                "status": "failed",
-                "detail": message,
-                "error": message
-            ])
-            onUpdate(.init(state: .failed, approvalState: .notRequired, output: payload))
-            return ToolExecutionOutcome(
-                content: payload,
-                isError: true,
-                approvalState: .notRequired,
-                durationMilliseconds: 0,
-                mechanicalTerminalFact: nil
-            )
-        }
-        let conversationID = scope.conversationID
-        let runID = scope.runID
-
-        let input: ComputerUseV2ActionInput
-        do {
-            input = try ComputerUseV2ActionInput.parse(from: call.function.arguments)
-        } catch {
-            let message = error.localizedDescription
-            let payload = jsonString([
-                "status": "unsupported",
-                "detail": message,
-                "error": message
-            ])
-            onUpdate(.init(state: .failed, approvalState: .notRequired, output: payload))
-            return ToolExecutionOutcome(
-                content: payload,
-                isError: true,
-                approvalState: .notRequired,
-                durationMilliseconds: 0,
-                mechanicalTerminalFact: nil
-            )
-        }
-
-        onUpdate(.init(state: .running, approvalState: .notRequired, output: "Executing \(input.action.rawValue)..."))
-        let startedAt = ContinuousClock.now
-
-        let result = await engine.dispatchAction(
-            input: input,
-            conversationID: conversationID,
-            runID: runID,
-            isAuthoritative: authorityResolver
-        )
-
-        let duration = milliseconds(since: startedAt)
-        let payload = result.jsonContent
-        let approvalState = result.admissionState
-
-        let terminalState: ToolExecutionState
-        switch result.status {
-        case .dispatched:
-            terminalState = .completed
-            onExtensionUsed?(.computerUse)
-        case .denied, .blocked:
-            terminalState = .denied
-        case .cancelled:
-            terminalState = .cancelled
-        case .timedOut:
-            terminalState = .timedOut
-        case .staleObservation, .targetChanged, .unsupported, .failed:
-            terminalState = .failed
-        }
-
-        let legacyStatus: ComputerUseActionResultStatus
-        switch result.status {
-        case .dispatched: legacyStatus = .dispatched
-        case .denied: legacyStatus = .denied
-        case .blocked: legacyStatus = .blocked
-        case .cancelled: legacyStatus = .cancelled
-        case .timedOut: legacyStatus = .timedOut
-        case .staleObservation: legacyStatus = .staleObservation
-        case .targetChanged: legacyStatus = .targetChanged
-        case .unsupported: legacyStatus = .unsupported
-        case .failed: legacyStatus = .failed
-        }
-
-        let legacyActionKind: ComputerUseActionKind
-        switch result.actionKind {
-        case .click, .doubleClick, .rightClick: legacyActionKind = .click
-        case .type, .typeText: legacyActionKind = .typeText
-        case .key, .hotkey: legacyActionKind = .hotkey
-        case .drag: legacyActionKind = .drag
-        case .scroll: legacyActionKind = .scroll
-        case .wait: legacyActionKind = .wait
-        default: legacyActionKind = .moveCursor
-        }
-
-        let mechanicalFact = ToolMechanicalTerminalFact.computerUse(
-            status: legacyStatus,
-            actionKind: legacyActionKind,
-            osEventStarted: result.osEventStarted,
-            transientReleaseOutcome: result.transientInputReleased ? .released : (result.releaseFailure != nil ? .failed(result.releaseFailure!) : .notApplicable)
-        )
-
-
-        var resultParts: [ToolResultPart]? = nil
-        if let screenshot = result.screenshot {
-            do {
-                guard let artifactStore else { throw ArtifactStoreError.storeUnavailable }
-                let descriptor = try artifactStore.save(
-                    data: screenshot.data, conversationID: conversationID,
-                    filename: screenshot.mimeType == "image/png" ? "Window.png" : "Window.jpg",
-                    mimeType: screenshot.mimeType,
-                    producerProvenance: .computerUseObservation,
-                    retentionClass: .temporaryExtraction
-                )
-                resultParts = [.text(payload), .artifact(id: descriptor.artifactID, semanticRole: .screenshot, mimeType: screenshot.mimeType)]
-            } catch {
-                await engine.elementRegistry.invalidateSession(conversationID: conversationID.uuidString, runID: runID.uuidString)
-                let errorPayload = jsonString(["status": "failed", "error": "Could not save the window screenshot: \(error.localizedDescription)"])
-                onUpdate(.init(state: .failed, approvalState: approvalState, output: errorPayload))
-                return ToolExecutionOutcome(content: errorPayload, isError: true, approvalState: approvalState, durationMilliseconds: duration)
-            }
-        }
-        onUpdate(.init(state: terminalState, approvalState: approvalState, output: payload))
-        return ToolExecutionOutcome(
-            content: payload,
-            isError: !result.isSuccess,
-            approvalState: approvalState,
-            durationMilliseconds: duration,
-            resultParts: resultParts,
-            mechanicalTerminalFact: mechanicalFact
-        )
     }
 
     private struct ToolResultReadArguments: Decodable {

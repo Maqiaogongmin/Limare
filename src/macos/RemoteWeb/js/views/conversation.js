@@ -20,13 +20,17 @@ export function appendQuote(draft, selection) {
   return `${draft}${separator}${quote}\n\n`;
 }
 
+const MAX_TARGET_LOAD_PAGES = 8;
+const BOTTOM_THRESHOLD_PX = 80;
+const TARGET_HIGHLIGHT_MS = 2400;
+
 /// One conversation: messages, the run's controls and the composer (new conversations start
 /// from the list page's composer). Everything shown comes from the store; the view keeps only
 /// scroll position and open disclosures. The store holds the latest page of messages; older
 /// pages are asked for when the reader scrolls near the top. Messages are drawn in the Mac's
 /// entries (`groupTranscript`): a finished turn folds its work away and shows its answer.
 export class ConversationView {
-  constructor({ store, connection, conversationID, composer }) {
+  constructor({ store, connection, conversationID, composer, targetMessageID = null }) {
     this.store = store;
     this.connection = connection;
     this.conversationID = conversationID;
@@ -36,11 +40,29 @@ export class ConversationView {
     this.pendingMessages = new Map(); // upserts waiting for the next frame
     this.frozen = null; // the last turn's fold while the reader is away from the bottom
     this.wasActive = null;
+    this.targetMessageID = targetMessageID;
+    this.targetLoadPages = 0;
+    this.targetAborted = false;
+    this.planOpen = true;
 
     this.title = h('h1', {}, '');
     this.project = h('div', { class: 'topbar-project', hidden: true });
     this.badge = h('span');
     this.messages = h('div', { class: 'messages' }, h('div', { class: 'loading' }, t('Loading…')));
+    this.scrollBottomButton = h('button', {
+      type: 'button',
+      class: 'scroll-bottom',
+      hidden: true,
+      'aria-label': t('Scroll to bottom'),
+      onclick: () => {
+        this.targetAborted = true;
+        this.setScrollTopProgrammatically(this.messages.scrollHeight);
+        this.updateFreeze();
+        this.updateScrollBottomButton();
+      },
+    }, icon('down', 18));
+    this.messagesWrap = h('div', { class: 'messages-wrap' }, this.messages, this.scrollBottomButton);
+    this.planbar = h('div', { class: 'planbar', hidden: true });
     this.runbar = h('div', { class: 'runbar', hidden: true });
     this.queuebar = h('div', { class: 'runbar queue', hidden: true });
     this.questionSlot = h('div', { class: 'question-slot' }); // filled by renderQuestion
@@ -51,14 +73,21 @@ export class ConversationView {
     document.addEventListener('selectionchange', this.selectionListener);
     this.composer.render();
     this.earlier = h('button', { class: 'earlier', type: 'button', hidden: true, onclick: () => this.loadEarlier() }, t('Load Earlier Messages'));
-    this.messages.addEventListener('scroll', () => { this.loadEarlierIfNearTop(); this.updateFreeze(); }, { passive: true });
+    this.messages.addEventListener('scroll', () => {
+      this.loadEarlierIfNearTop();
+      this.updateFreeze();
+      this.updateScrollBottomButton();
+    }, { passive: true });
+    const abortTarget = () => { this.targetAborted = true; };
+    this.messages.addEventListener('pointerdown', abortTarget, { passive: true });
+    this.messages.addEventListener('wheel', abortTarget, { passive: true });
 
     this.element = h('section', { class: 'conversation' },
       h('header', { class: 'topbar' },
         h('button', { class: 'back', 'aria-label': t('Back'), onclick: () => { location.hash = '#/'; } }, '‹'),
         h('div', { class: 'topbar-titles' }, this.title, this.project), this.badge,
         h('button', { class: 'conversation-actions-button', 'aria-label': t('Conversation Actions'), onclick: () => openConversationActions(this.store, this.connection, this.conversationID, (error) => this.composer.showError(error)) }, icon('more', 20))),
-      this.messages, this.runbar, this.queuebar, this.questionSlot, this.composer.element, this.quoteButton);
+      this.messagesWrap, this.planbar, this.runbar, this.queuebar, this.questionSlot, this.composer.element, this.quoteButton);
     this.updateSummary();
     this.updateRun();
     if (!isMarkdownReady()) {
@@ -66,7 +95,10 @@ export class ConversationView {
     }
   }
 
-  dispose() { document.removeEventListener('selectionchange', this.selectionListener); }
+  dispose() {
+    this.targetAborted = true;
+    document.removeEventListener('selectionchange', this.selectionListener);
+  }
 
   updateSelection() {
     const selection = window.getSelection();
@@ -133,6 +165,7 @@ export class ConversationView {
       this.entryElement(entry.key)?.replaceWith(renderEntry(entry, this.ui));
     }
     this.setScrollTopProgrammatically(this.messages.scrollHeight - fromBottom);
+    this.updateScrollBottomButton();
   }
 
   entryElement(key) {
@@ -168,7 +201,46 @@ export class ConversationView {
 
   nearBottom() {
     const m = this.messages;
-    return m.scrollHeight - m.scrollTop - m.clientHeight < 80;
+    return m.scrollHeight - m.scrollTop - m.clientHeight < BOTTOM_THRESHOLD_PX;
+  }
+
+  updateScrollBottomButton() {
+    if (!this.scrollBottomButton) return;
+    const m = this.messages;
+    const overflow = m.scrollHeight > m.clientHeight + BOTTOM_THRESHOLD_PX;
+    this.scrollBottomButton.hidden = !overflow || this.nearBottom();
+  }
+
+  locateTargetMessage() {
+    if (!this.targetMessageID || this.targetAborted || !this.store.open) return;
+    const targetID = this.targetMessageID;
+    const hasMessage = this.store.open.messages.some((m) => m.id === targetID);
+    if (hasMessage) {
+      let node = this.messages.querySelector(`[data-id="${CSS.escape(targetID)}"]`);
+      if (!node) {
+        const entry = this.group().find((e) => entryIDs(e).includes(targetID));
+        if (entry?.folded) {
+          this.ui.openHistory.add(entry.key);
+          this.entryElement(entry.key)?.replaceWith(renderEntry(entry, this.ui));
+          node = this.messages.querySelector(`[data-id="${CSS.escape(targetID)}"]`);
+        }
+      }
+      if (node) {
+        node.scrollIntoView({ block: 'center' });
+        node.classList.add('search-target');
+        setTimeout(() => node.classList.remove('search-target'), TARGET_HIGHLIGHT_MS);
+        this.updateFreeze();
+        this.updateScrollBottomButton();
+      }
+      this.targetMessageID = null;
+      return;
+    }
+    if (this.store.open.hasEarlier && this.targetLoadPages < MAX_TARGET_LOAD_PAGES) {
+      this.targetLoadPages += 1;
+      this.loadEarlier();
+      return;
+    }
+    this.targetMessageID = null;
   }
 
   setScrollTopProgrammatically(value) {
@@ -202,7 +274,9 @@ export class ConversationView {
     this.setScrollTopProgrammatically(this.messages.scrollHeight);
     this.updateSummary();
     this.updateRun();
-    this.loadEarlierToFillViewport();
+    this.updateScrollBottomButton();
+    if (this.targetMessageID) this.locateTargetMessage();
+    else this.loadEarlierToFillViewport();
   }
 
   /// Older messages go above the ones on screen without moving what the reader is looking at.
@@ -221,7 +295,9 @@ export class ConversationView {
     this.earlier.hidden = !this.store.open.hasEarlier;
     this.earlier.textContent = t('Load Earlier Messages');
     this.setScrollTopProgrammatically(this.messages.scrollHeight - fromBottom);
-    this.loadEarlierToFillViewport(); // one page may not fill the screen
+    this.updateScrollBottomButton();
+    if (this.targetMessageID) this.locateTargetMessage();
+    else this.loadEarlierToFillViewport(); // one page may not fill the screen
   }
 
   loadEarlierToFillViewport() {
@@ -284,6 +360,7 @@ export class ConversationView {
         }
       }
     });
+    this.updateScrollBottomButton();
   }
 
   updateSummary() {
@@ -306,6 +383,23 @@ export class ConversationView {
     if (this.wasActive !== null && this.wasActive !== active) this.redrawLastTurn();
     this.wasActive = active;
 
+    clear(this.planbar);
+    const planItems = active && runState?.planItems?.length ? runState.planItems : [];
+    this.planbar.hidden = !planItems.length;
+    if (planItems.length) {
+      const done = planItems.filter((item) => item.status === 'completed').length;
+      const mark = (status) => status === 'completed' ? '✓' : status === 'inProgress' ? '●' : '○';
+      const planCard = h('details', { class: 'plan-card' },
+        h('summary', {}, t('Plan'), ` (${done}/${planItems.length})`),
+        h('div', { class: 'plan-items' },
+          ...planItems.map((item) => h('div', { class: `plan-item ${item.status}` },
+            h('span', { class: 'plan-mark', 'aria-hidden': 'true' }, mark(item.status)),
+            h('span', { class: 'plan-step' }, item.step)))));
+      planCard.open = this.planOpen;
+      planCard.addEventListener('toggle', () => { this.planOpen = planCard.open; });
+      this.planbar.append(planCard);
+    }
+
     clear(this.runbar);
     this.runbar.hidden = !active;
     if (active) {
@@ -324,7 +418,8 @@ export class ConversationView {
     const queued = runState ? runState.queuedCount : 0;
     this.queuebar.hidden = queued === 0;
     if (queued > 0) {
-      this.queuebar.append(h('span', { class: 'status' }, runState.queueHeld ? t('%lld queued (paused after stop/error)', queued) : t('%lld queued for after the current run', queued)));
+      const preview = runState.queuedPreview ? h('span', { class: 'queue-preview' }, ` · “${runState.queuedPreview}”`) : null;
+      this.queuebar.append(h('span', { class: 'status' }, runState.queueHeld ? t('%lld queued (paused after stop/error)', queued) : t('%lld queued for after the current run', queued), preview));
       if (runState.queueHeld || !active) {
         this.queuebar.append(
           h('button', { class: 'small', onclick: () => this.command('queue.resume') }, runState.queueHeld ? t('Resume Queue') : t('Run Queue')),

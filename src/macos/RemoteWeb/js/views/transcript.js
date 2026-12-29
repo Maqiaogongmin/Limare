@@ -1,5 +1,5 @@
 import { h } from '../dom.js';
-import { renderMessage, disclosure } from './message.js';
+import { renderMessage, disclosure, renderAnsweredQuestions, renderChangeNotice, renderSubagentCards } from './message.js';
 import { t } from '../i18n.js';
 
 const UNSUCCESSFUL = new Set(['failed', 'timedOut', 'cancelled', 'denied', 'interrupted']);
@@ -81,11 +81,18 @@ export function renderEntry(entry, ui) {
   const rest = entry.messages.slice(entry.rowIndex + 1);
   const title = h('summary', {}, t('Execution (%lld)', history.length),
     entry.unsuccessful ? h('span', { class: 'warn' }, t(' · %lld unsuccessful', entry.unsuccessful)) : null);
+  const historyCalls = history.flatMap((m) => m.toolCalls || []);
+  const changeNotices = historyCalls.filter((call) => call.changedFilesOnFailure?.length).map((call) => renderChangeNotice(call));
+  const answeredBlocks = historyCalls.filter((call) => call.answeredQuestions).map((call) => renderAnsweredQuestions(call.answeredQuestions));
+  const subagentBlocks = historyCalls.filter((call) => call.subagentTasks?.length).map((call) => renderSubagentCards(call.subagentTasks));
   element.append(
     disclosure({ class: 'history' }, title, ui.openHistory, entry.key,
       () => h('div', { class: 'history-body' },
         entry.hidesReasoning && row.reasoning ? renderReasoning(row, ui) : null,
-        history.map((message) => renderMessage(message, ui, { files: [] })))),
+        ...history.map((message) => renderMessage(message, ui, { files: [], inFold: true })))),
+    ...changeNotices,
+    ...answeredBlocks,
+    ...subagentBlocks,
     renderMessage(row, ui, { hidesReasoning: entry.hidesReasoning, files: turnFiles(entry.messages) }),
     ...rest.map((message) => renderMessage(message, ui, { files: [] })));
   return element;

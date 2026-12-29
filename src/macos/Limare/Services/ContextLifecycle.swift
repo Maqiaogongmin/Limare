@@ -533,13 +533,32 @@ final class ContextLifecycle {
             )
         }
 
+        // Evaluate irreducible protected semantic footprint (CTX-D1) before sizing the ordinary tail
+        // so fixed overhead (system prompt + mandatory floor) is accounted for in one place.
+        let irreducibleIndices = ContextWorkingSetManager.mandatoryFloorIndices(in: messages, protectionHints: planningHints)
+        // Measure the same reduced projection used above. A subset-only reduction would
+        // erase later provider turns and falsely treat acknowledged results as raw floor.
+        let floorIDs = Set(irreducibleIndices.map { messages[$0].id })
+        let reducedIrreducible = reducedWorking.filter { floorIDs.contains($0.id) }
+        let protectedFootprintBudget = Self.makeBudget(
+            systemPrompt: systemPrompt,
+            messages: reducedIrreducible,
+            tools: tools,
+            options: options,
+            factor: calibrationFactor,
+            targetBudgetRatio: targetBudgetRatio
+        )
+
         // Check for safe compaction boundaries between priorBoundary and tailStart
         let priorBoundary = state.flatMap { old in
             let anchorID = old.sourcePrefixAnchorID ?? old.lastCompactedMessageID
             return messages.firstIndex(where: { $0.id == anchorID }).map { $0 + 1 }
         } ?? 0
         let tailStart = forceCompaction ? messages.count : ContextWorkingSetManager.ordinaryTailStartIndex(
-            in: messages, effectiveInputBudget: effectiveBudget, calibrationFactor: calibrationFactor
+            in: messages,
+            effectiveInputBudget: effectiveBudget,
+            calibrationFactor: calibrationFactor,
+            fixedOverheadTokens: protectedFootprintBudget.estimatedTokens
         )
         let hardBlockerIndices = Self.findCompactionHardBlockerIndices(in: messages)
 
@@ -563,21 +582,6 @@ final class ContextLifecycle {
         if tailStart > priorBoundary && eligibleSafeBoundaries.isEmpty {
             throw ContextLifecycleError.noSafeCompactionBoundary
         }
-
-        // Evaluate irreducible protected semantic footprint (CTX-D1)
-        let irreducibleIndices = ContextWorkingSetManager.mandatoryFloorIndices(in: messages, protectionHints: planningHints)
-        // Measure the same reduced projection used above. A subset-only reduction would
-        // erase later provider turns and falsely treat acknowledged results as raw floor.
-        let floorIDs = Set(irreducibleIndices.map { messages[$0].id })
-        let reducedIrreducible = reducedWorking.filter { floorIDs.contains($0.id) }
-        let protectedFootprintBudget = Self.makeBudget(
-            systemPrompt: systemPrompt,
-            messages: reducedIrreducible,
-            tools: tools,
-            options: options,
-            factor: calibrationFactor,
-            targetBudgetRatio: targetBudgetRatio
-        )
         if protectedFootprintBudget.needsCompaction {
             throw ContextLifecycleError.protectedContextExhaustion(
                 details: ContextFailureMetrics(
@@ -613,6 +617,7 @@ final class ContextLifecycle {
         var stage = 0
         var stoppedByActiveBlocker = false
         var currentCompactedCount = priorBoundary
+        var minNextBoundary = priorBoundary
         var currentSummary = state?.summary
         var lastEstimatedTokens = afterReductionBudget.estimatedTokens
         var candidateState: ContextCompactionState?
@@ -626,8 +631,8 @@ final class ContextLifecycle {
 
         let maxStages = forceCompaction ? 1 : max(1, compactorConfig.maxStages)
 
-        while stage < maxStages && currentCompactedCount < tailStart {
-            let availableBoundaries = eligibleSafeBoundaries.filter { $0 > currentCompactedCount }
+        while stage < maxStages && minNextBoundary < tailStart {
+            let availableBoundaries = eligibleSafeBoundaries.filter { $0 > minNextBoundary }
             guard !availableBoundaries.isEmpty else {
                 stoppedByActiveBlocker = true
                 break
@@ -643,19 +648,17 @@ final class ContextLifecycle {
                 stageBoundary = availableBoundaries.last(where: { $0 <= target }) ?? availableBoundaries.first!
             }
 
-            guard stageBoundary > currentCompactedCount else {
+            guard stageBoundary > minNextBoundary else {
                 break
             }
 
             attemptedBoundaries.append(stageBoundary)
             diagnostics.append(.compactionStarted(stage: stage + 1, boundary: stageBoundary))
 
-            // Mandatory units are carried verbatim by `assemble`; do not also
-            // summarize them into background prose that could contradict their
-            // terminal states or duplicate admitted instructions.
-            let sliceToCompact = (currentCompactedCount..<stageBoundary)
-                .filter { !irreducibleIndices.contains($0) }
-                .map { messages[$0] }
+            // Summarize the complete `currentCompactedCount..<stageBoundary` slice so
+            // `state.summary` has no coverage gap once transient mandatory-floor units
+            // (such as a previous `latestMutationCallID`) drop out of `assemble()` on later turns.
+            let sliceToCompact = Array(messages[currentCompactedCount..<stageBoundary])
             let anchorID = messages[stageBoundary - 1].id
             let prefix = Array(messages[0..<stageBoundary])
             let digest = Self.computePrefixDigest(prefix)
@@ -824,13 +827,22 @@ final class ContextLifecycle {
             let boundaryAdvanced = stageBoundary > currentCompactedCount
             let tokenProgress = (chosenBudget.estimatedTokens - anchorDelta) < lastEstimatedTokens || (sliceTokens < 100 && stageBoundary < tailStart)
 
+            stage += 1
+            minNextBoundary = stageBoundary
+
+            if !tokenProgress && stageBoundary < tailStart && stage < maxStages {
+                // Keep the prior summary and expand the next stage's slice rather than
+                // accepting a negative-gain summary or aborting before heavier later chunks.
+                logs.info("ContextLifecycle", "No token reduction in compaction stage \(stage) at boundary \(stageBoundary); expanding next slice.")
+                continue
+            }
+
             candidateState = chosenCandidate
             compactedWorking = chosenWorking
             finalBudget = chosenBudget
             currentCompactedCount = stageBoundary
             currentSummary = chosenCandidate.summary
             lastEstimatedTokens = chosenBudget.estimatedTokens
-            stage += 1
             diagnostics.append(.compactionSucceeded(stage: stage, boundary: stageBoundary))
 
             let targetBudget = max(1, Int(Double(effectiveBudget) * targetBudgetRatio))
@@ -963,11 +975,9 @@ final class ContextLifecycle {
         var recentFiles: [String] = []
         for msg in prefix.reversed() {
             for call in msg.toolCalls.reversed() where call.state == .completed {
-                let name = call.name
-                guard name == "file_edit" || name == "file_write" || name == "file_read" else { continue }
-                guard let path = ToolCallFileTargetResolver.extractPath(from: call),
-                      seenPaths.insert(path).inserted else { continue }
-                recentFiles.append("- \(path) (\(name))")
+                guard let touched = ToolCallFileTargetResolver.touchedFile(from: call),
+                      seenPaths.insert(touched.path).inserted else { continue }
+                recentFiles.append("- \(touched.path) (\(call.name))")
                 if recentFiles.count >= 5 { break }
             }
             if recentFiles.count >= 5 { break }
@@ -1053,46 +1063,102 @@ final class ContextLifecycle {
         return !toolName.isEmpty && ContextWorkingSetManager.isMutationSensitiveTool(toolName)
     }
 
+    private nonisolated static func trimLinesKeepingPrefix(_ lines: [String], maxCharacters: Int) -> String {
+        guard maxCharacters > 0, !lines.isEmpty else { return "" }
+        var kept: [String] = []
+        var used = 0
+        for line in lines {
+            let cost = kept.isEmpty ? line.count : line.count + 1
+            if used + cost <= maxCharacters {
+                kept.append(line)
+                used += cost
+            } else {
+                if kept.isEmpty {
+                    return String(line.prefix(maxCharacters))
+                }
+                break
+            }
+        }
+        return kept.joined(separator: "\n")
+    }
+
+    private nonisolated static func trimLinesKeepingSuffix(_ lines: [String], maxCharacters: Int) -> String {
+        guard maxCharacters > 0, !lines.isEmpty else { return "" }
+        var kept: [String] = []
+        var used = 0
+        for line in lines.reversed() {
+            let cost = kept.isEmpty ? line.count : line.count + 1
+            if used + cost <= maxCharacters {
+                kept.append(line)
+                used += cost
+            } else {
+                if kept.isEmpty {
+                    return String(line.prefix(maxCharacters))
+                }
+                break
+            }
+        }
+        return kept.reversed().joined(separator: "\n")
+    }
+
     nonisolated static func summarize(previous: String?, messages: [ChatMessage]) -> String {
-        var chunks: [String] = []
-        if let previous, !previous.isEmpty { chunks.append(previous) }
+        var newChunks: [String] = []
         for message in messages {
             let role = message.role == .user ? "User" : "Assistant"
             let text = message.content.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !text.isEmpty { chunks.append("\(role): \(text)") }
+            if !text.isEmpty { newChunks.append("\(role): \(text)") }
             for call in message.toolCalls where !call.name.isEmpty {
-                chunks.append(summarizeToolCall(call))
+                newChunks.append(summarizeToolCall(call))
             }
         }
-        let joined = chunks.joined(separator: "\n")
+        let allChunks: [String]
+        if let previous, !previous.isEmpty {
+            allChunks = [previous] + newChunks
+        } else {
+            allChunks = newChunks
+        }
+        let joined = allChunks.joined(separator: "\n")
         if joined.count <= maximumSummaryCharacters { return joined }
 
         // Bounded deterministic summary: preserve non-success tool outcomes, redacted secrets,
-        // and completed mutation tool facts while keeping prose bounded within the total budget.
+        // completed mutation tool facts, and any prior semantic summary while keeping newly
+        // appended raw prose within the remaining budget on clean line boundaries.
         var nonSuccessCriticalLines: [String] = []
         var mutationCriticalLines: [String] = []
-        var normalLines: [String] = []
-        for line in joined.components(separatedBy: "\n") {
-            if line.contains("[failed]") || line.contains("[denied]") || line.contains("[timed out]") || line.contains("[interrupted") || line.contains("••••") {
-                nonSuccessCriticalLines.append(line)
-            } else if Self.isCompletedMutationToolSummaryLine(line) {
-                mutationCriticalLines.append(line)
-            } else {
-                normalLines.append(line)
+        var previousNormalLines: [String] = []
+        var newNormalLines: [String] = []
+
+        func classifyLines(_ text: String, into normalTarget: inout [String]) {
+            for line in text.components(separatedBy: "\n") {
+                if line.contains("[failed]") || line.contains("[denied]") || line.contains("[timed out]") || line.contains("[interrupted") || line.contains("••••") {
+                    nonSuccessCriticalLines.append(line)
+                } else if Self.isCompletedMutationToolSummaryLine(line) {
+                    mutationCriticalLines.append(line)
+                } else {
+                    normalTarget.append(line)
+                }
             }
         }
 
+        if let previous, !previous.isEmpty {
+            classifyLines(previous, into: &previousNormalLines)
+        }
+        for chunk in newChunks {
+            classifyLines(chunk, into: &newNormalLines)
+        }
+
         let maxCriticalCharacters = (maximumSummaryCharacters * 60) / 100
-        var criticalBlock = nonSuccessCriticalLines.joined(separator: "\n")
-        if criticalBlock.count > maxCriticalCharacters {
+        var criticalBlock = trimLinesKeepingSuffix(nonSuccessCriticalLines, maxCharacters: maxCriticalCharacters)
+        if nonSuccessCriticalLines.joined(separator: "\n").count > maxCriticalCharacters {
             let notice = "[Earlier critical outcomes truncated]\n"
             let tailBudget = max(0, maxCriticalCharacters - notice.count)
-            criticalBlock = tailBudget > 0 ? notice + String(criticalBlock.suffix(tailBudget)) : String(criticalBlock.suffix(maxCriticalCharacters))
+            criticalBlock = tailBudget > 0
+                ? notice + trimLinesKeepingSuffix(nonSuccessCriticalLines, maxCharacters: tailBudget)
+                : trimLinesKeepingSuffix(nonSuccessCriticalLines, maxCharacters: maxCriticalCharacters)
         } else if !mutationCriticalLines.isEmpty {
             let remainingBudget = maxCriticalCharacters - (criticalBlock.isEmpty ? 0 : criticalBlock.count + 1)
             if remainingBudget > 0 {
-                let mutationRaw = mutationCriticalLines.joined(separator: "\n")
-                let fittedMutation = mutationRaw.count <= remainingBudget ? mutationRaw : String(mutationRaw.suffix(remainingBudget))
+                let fittedMutation = trimLinesKeepingSuffix(mutationCriticalLines, maxCharacters: remainingBudget)
                 if !fittedMutation.isEmpty {
                     criticalBlock = criticalBlock.isEmpty ? fittedMutation : "\(criticalBlock)\n\(fittedMutation)"
                 }
@@ -1103,18 +1169,30 @@ final class ContextLifecycle {
         let availableProse = criticalBlock.isEmpty
             ? maximumSummaryCharacters
             : max(0, maximumSummaryCharacters - criticalBlock.count - criticalHeader.count)
-        let normalBlock = normalLines.joined(separator: "\n")
-        let trimmedNormal = normalBlock.count <= availableProse ? normalBlock : String(normalBlock.suffix(availableProse))
+
+        let proseBlock: String
+        if previousNormalLines.isEmpty {
+            proseBlock = trimLinesKeepingSuffix(newNormalLines, maxCharacters: availableProse)
+        } else if newNormalLines.isEmpty {
+            proseBlock = trimLinesKeepingPrefix(previousNormalLines, maxCharacters: availableProse)
+        } else {
+            let newJoinedLength = newNormalLines.joined(separator: "\n").count
+            let prevBudget = max(availableProse - newJoinedLength - 1, (availableProse * 2) / 3)
+            let keptPrevious = trimLinesKeepingPrefix(previousNormalLines, maxCharacters: min(availableProse, max(0, prevBudget)))
+            let remainingForNew = keptPrevious.isEmpty ? availableProse : max(0, availableProse - keptPrevious.count - 1)
+            let keptNew = remainingForNew > 0 ? trimLinesKeepingSuffix(newNormalLines, maxCharacters: remainingForNew) : ""
+            proseBlock = [keptPrevious, keptNew].filter { !$0.isEmpty }.joined(separator: "\n")
+        }
 
         let result: String
         if criticalBlock.isEmpty {
-            result = trimmedNormal
-        } else if trimmedNormal.isEmpty {
+            result = proseBlock
+        } else if proseBlock.isEmpty {
             result = criticalBlock
         } else {
-            result = "\(trimmedNormal)\(criticalHeader)\(criticalBlock)"
+            result = "\(proseBlock)\(criticalHeader)\(criticalBlock)"
         }
-        return result.count <= maximumSummaryCharacters ? result : String(result.suffix(maximumSummaryCharacters))
+        return result.count <= maximumSummaryCharacters ? result : String(result.prefix(maximumSummaryCharacters))
     }
 
     private func shortenedToolOutput(_ output: String, maximumBytes: Int) -> String {

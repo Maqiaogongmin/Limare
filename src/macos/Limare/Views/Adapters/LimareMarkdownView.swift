@@ -1,6 +1,17 @@
 import SwiftUI
 import AppKit
 
+private struct MarkdownWorkspaceURLKey: EnvironmentKey {
+    static let defaultValue: URL? = nil
+}
+
+extension EnvironmentValues {
+    var markdownWorkspaceURL: URL? {
+        get { self[MarkdownWorkspaceURLKey.self] }
+        set { self[MarkdownWorkspaceURLKey.self] = newValue }
+    }
+}
+
 #if canImport(MarkdownView)
 import MarkdownView
 import MarkdownParser
@@ -34,6 +45,7 @@ public struct LimareMarkdownView: View {
     /// Where a clicked link goes: the surrounding view's `openURL` (the chat routes web links
     /// to the Work Surface browser; elsewhere the system opens them).
     @Environment(\.openURL) private var openURL
+    @Environment(\.markdownWorkspaceURL) private var workspaceURL
 
     public var body: some View {
         // Reading the sizes here makes them dependencies of this body (TypographyPreferences
@@ -47,6 +59,7 @@ public struct LimareMarkdownView: View {
             codePointSize: CGFloat(typography.codeSize),
             onSelectionBecameActive: onSelectionBecameActive,
             onQuote: onQuote,
+            workspaceURL: workspaceURL,
             openURL: openURL
         )
         // A reply fills the column; what a person typed hugs its text, so a two-word message
@@ -68,9 +81,17 @@ final class LimareStreamView: MarkdownStreamView {
     }
     private(set) var quotePopover: SelectionQuotePopover?
     var openFileLink: ((URL) -> Void)?
+    var workspaceURL: URL?
     private var pendingFileOpen: DispatchWorkItem?
     private var selectionScrollTimer: Timer?
     private weak var selectionScrollLabel: TextLabelView?
+
+    override init(viewProvider: ReusableViewProvider = .init()) {
+        super.init(viewProvider: viewProvider)
+        linkMenuHandler = { [weak self] payload in
+            self?.contextMenu(for: payload)
+        }
+    }
 
     override func textLabelView(_ label: TextLabelView, didDragSelectionAt location: CGPoint) {
         // The markdown is embedded in SwiftUI's transcript scroll view; its inner
@@ -133,20 +154,61 @@ final class LimareStreamView: MarkdownStreamView {
     }
 
     override func textLabelView(_ label: TextLabelView, didTapHighlightRegion region: TextLabel.HighlightRegion, at location: CGPoint) {
-        let value = region.attributes[.link]
-        let url = (value as? URL) ?? (value as? String).flatMap { URL(string: $0) }
-        guard let url, url.isFileURL else {
+        guard let fileURL = MessageLinks.localFileURL(
+            forLinkValue: region.attributes[.link],
+            workspaceURL: workspaceURL
+        ) else {
             super.textLabelView(label, didTapHighlightRegion: region, at: location)
             return
         }
         pendingFileOpen?.cancel()
         if (NSApp.currentEvent?.clickCount ?? 1) >= 2 {
-            filePathMenu(for: url).popUp(positioning: nil, at: location, in: label)
+            filePathMenu(for: fileURL).popUp(positioning: nil, at: location, in: label)
         } else {
-            let work = DispatchWorkItem { [weak self] in self?.openFileLink?(url) }
+            let work = DispatchWorkItem { [weak self] in self?.openFileLink?(fileURL) }
             pendingFileOpen = work
             DispatchQueue.main.asyncAfter(deadline: .now() + NSEvent.doubleClickInterval, execute: work)
         }
+    }
+
+    func contextMenu(for payload: LinkPayload) -> NSMenu? {
+        let rawValue: Any = switch payload {
+        case let .url(url): url
+        case let .string(destination): destination
+        }
+        if let fileURL = MessageLinks.localFileURL(forLinkValue: rawValue, workspaceURL: workspaceURL) {
+            return filePathMenu(for: fileURL)
+        }
+        let url: URL? = switch payload {
+        case let .url(url): url
+        case let .string(destination): MessageLinks.url(forDestination: destination)
+        }
+        guard let url else { return nil }
+        return webLinkMenu(for: url)
+    }
+
+    func webLinkMenu(for url: URL) -> NSMenu {
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        let open = NSMenuItem(title: String(localized: "Open Link"), action: #selector(openWebLink(_:)), keyEquivalent: "")
+        open.target = self
+        open.representedObject = url
+        menu.addItem(open)
+        let copy = NSMenuItem(title: String(localized: "Copy Link"), action: #selector(copyWebLink(_:)), keyEquivalent: "")
+        copy.target = self
+        copy.representedObject = url
+        menu.addItem(copy)
+        return menu
+    }
+
+    @objc private func openWebLink(_ item: NSMenuItem) {
+        if let url = item.representedObject as? URL { openFileLink?(url) }
+    }
+
+    @objc private func copyWebLink(_ item: NSMenuItem) {
+        guard let url = item.representedObject as? URL else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(url.absoluteString, forType: .string)
     }
 
     func filePathMenu(for url: URL) -> NSMenu {
@@ -244,6 +306,7 @@ struct LimareMarkdownRepresentable: NSViewRepresentable {
     let codePointSize: CGFloat
     let onSelectionBecameActive: (@MainActor () -> Void)?
     let onQuote: (@MainActor (String) -> Void)?
+    let workspaceURL: URL?
     let openURL: OpenURLAction
 
     /// The theme for the given sizes. The sizes come in explicitly (from the observing body),
@@ -394,6 +457,7 @@ struct LimareMarkdownRepresentable: NSViewRepresentable {
         view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         view.onSelectionBecameActive = onSelectionBecameActive
         view.onQuote = onQuote
+        view.workspaceURL = workspaceURL
         context.coordinator.openURL = openURL
         view.openFileLink = { [weak coordinator = context.coordinator] url in coordinator?.openURL?(url) }
         // Set once: the handler reads the coordinator, so updates never re-sync it into every
@@ -420,6 +484,7 @@ struct LimareMarkdownRepresentable: NSViewRepresentable {
     func updateNSView(_ nsView: LimareStreamView, context: Context) {
         nsView.onSelectionBecameActive = onSelectionBecameActive
         nsView.onQuote = onQuote
+        nsView.workspaceURL = workspaceURL
         context.coordinator.openURL = openURL
         let theme = Self.makeTheme(
             conversationPointSize: conversationPointSize,

@@ -26,6 +26,8 @@ struct ComposerView: View {
     var isCompact = false
     /// The draft the user closed the mention menu on (Escape); kept apart from the command menu's.
     @State private var mentionMenuDismissedDraft: String?
+    @State private var mentionCandidates: [ComposerMentionCandidate] = []
+    @State private var mentionCandidatesQuery: ComposerMentionQuery?
 
     private var currentMaxDraftHeight: CGFloat {
         isComposerExpanded
@@ -33,8 +35,17 @@ struct ComposerView: View {
             : AppLayout.composerDraftNormalMaximumHeight
     }
 
+    private var effectiveMinDraftHeight: CGFloat {
+        guard isEmptyState else { return AppLayout.composerDraftMinimumHeight }
+        let cardChrome = AppSpacing.composerCardTop
+            + AppSpacing.composerCardBottom
+            + AppSpacing.composerDraftToolbarGap
+            + AppControlHeight.composerButton
+        return max(AppLayout.composerDraftMinimumHeight, AppLayout.emptyStateComposerMinimumHeight - cardChrome)
+    }
+
     private var visibleDraftHeight: CGFloat {
-        min(max(measuredContentHeight, AppLayout.composerDraftMinimumHeight), currentMaxDraftHeight)
+        min(max(measuredContentHeight, effectiveMinDraftHeight), currentMaxDraftHeight)
     }
 
     private func handleSend() {
@@ -68,25 +79,31 @@ struct ComposerView: View {
         } ?? appState.workspace.url
     }
 
-    private func mentionMatches(for query: ComposerMentionQuery) -> [ComposerMentionCandidate] {
-        var matches: [ComposerMentionCandidate] = []
-        if query.directoryPart.isEmpty, !query.query.isEmpty {
-            let current = window.conversationID
-            matches = appState.conversations.conversations.lazy.filter {
-                !$0.isArchived && !$0.isNativeDelegationChild && $0.id != current &&
-                    ($0.id.uuidString.lowercased().hasPrefix(query.query.lowercased()) ||
-                     $0.displayTitle.localizedCaseInsensitiveContains(query.query))
-            }.prefix(5).map {
-                ComposerMentionCandidate(id: $0.id.uuidString, name: $0.displayTitle,
-                                         relativePath: "", isDirectory: false)
-            }
+    private struct MentionLoadTrigger: Equatable {
+        let query: ComposerMentionQuery?
+        let workspaceURL: URL?
+    }
+
+    private var mentionLoadTrigger: MentionLoadTrigger {
+        MentionLoadTrigger(query: mentionQuery, workspaceURL: mentionWorkspaceURL)
+    }
+
+    private var activeMentionCandidates: [ComposerMentionCandidate] {
+        guard let query = mentionQuery, mentionCandidatesQuery == query else { return [] }
+        return mentionCandidates
+    }
+
+    private func conversationMentionMatches(for query: ComposerMentionQuery) -> [ComposerMentionCandidate] {
+        guard query.directoryPart.isEmpty, !query.query.isEmpty else { return [] }
+        let current = window.conversationID
+        return appState.conversations.conversations.lazy.filter {
+            !$0.isArchived && !$0.isNativeDelegationChild && $0.id != current &&
+                ($0.id.uuidString.lowercased().hasPrefix(query.query.lowercased()) ||
+                 $0.displayTitle.localizedCaseInsensitiveContains(query.query))
+        }.prefix(5).map {
+            ComposerMentionCandidate(id: $0.id.uuidString, name: $0.displayTitle,
+                                     relativePath: "", isDirectory: false)
         }
-        guard let workspaceURL = mentionWorkspaceURL else { return matches }
-        return matches + ComposerMentionProvider.candidates(
-            workspaceURL: workspaceURL,
-            directoryPart: query.directoryPart,
-            namePrefix: query.namePrefix
-        )
     }
 
     private func runMention(_ candidate: ComposerMentionCandidate) {
@@ -95,8 +112,8 @@ struct ComposerView: View {
     }
 
     private func handleMenuKey(_ key: ComposerMenuKey) -> Bool {
-        if let query = mentionQuery {
-            let mentions = mentionMatches(for: query)
+        if mentionQuery != nil {
+            let mentions = activeMentionCandidates
             if !mentions.isEmpty {
                 let index = min(mentionSelection, mentions.count - 1)
                 switch key {
@@ -136,43 +153,23 @@ struct ComposerView: View {
                     ComposerPendingAttachmentsView()
                 }
 
-                // Upper level: multiline input with expand/collapse button
-                HStack(alignment: .top, spacing: AppSpacing.xxSmall) {
-                    ComposerDraftEditor(
-                        text: draftBinding,
-                        placeholder: placeholderText,
-                        onSend: handleSend,
-                        onFocusChange: { isEditorFocused = $0 },
-                        onContentHeightChange: { height in
-                            measuredContentHeight = height
-                        },
-                        onFilesDropped: { urls in
-                            importFiles(urls.map { HostFileSelection.droppedByUser(url: $0) })
-                        },
-                        onMenuKey: handleMenuKey,
-                        focusToken: focusToken,
-                        focusAtEnd: focusAtEnd
-                    )
-                    .frame(height: visibleDraftHeight)
-
-                    if measuredContentHeight > AppLayout.composerDraftMinimumHeight * 1.5 || isComposerExpanded {
-                        Button {
-                            withAnimation(AppMotion.resolved(AppMotion.layout)) {
-                                isComposerExpanded.toggle()
-                            }
-                        } label: {
-                            Image(systemName: isComposerExpanded ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(AppColors.textMuted)
-                                .frame(width: 22, height: 22)
-                                .background(AppColors.surfaceElevated)
-                                .clipShape(RoundedRectangle(cornerRadius: AppRadius.small, style: .continuous))
-                        }
-                        .buttonStyle(.plain)
-                        .help(isComposerExpanded ? "Collapse Composer" : "Expand Composer")
-                        .transition(.opacity)
-                    }
-                }
+                // Upper level: full-width multiline input
+                ComposerDraftEditor(
+                    text: draftBinding,
+                    placeholder: placeholderText,
+                    onSend: handleSend,
+                    onFocusChange: { isEditorFocused = $0 },
+                    onContentHeightChange: { height in
+                        measuredContentHeight = height
+                    },
+                    onFilesDropped: { urls in
+                        importFiles(urls.map { HostFileSelection.droppedByUser(url: $0) })
+                    },
+                    onMenuKey: handleMenuKey,
+                    focusToken: focusToken,
+                    focusAtEnd: focusAtEnd
+                )
+                .frame(height: visibleDraftHeight)
 
                 // Lower level: Input tools (Left) + Model & Run controls (Right). The ghost
                 // buttons carry their own air, so they sit close.
@@ -192,6 +189,20 @@ struct ComposerView: View {
                     ComposerSubagentControl()
                     ComposerWorktreeControl()
 
+                    if measuredContentHeight > AppLayout.composerDraftMinimumHeight * 1.5 || isComposerExpanded {
+                        Button {
+                            withAnimation(AppMotion.resolved(AppMotion.layout)) {
+                                isComposerExpanded.toggle()
+                            }
+                        } label: {
+                            Image(systemName: isComposerExpanded ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+                        }
+                        .buttonStyle(GhostIconButtonStyle())
+                        .help(isComposerExpanded ? "Collapse Composer" : "Expand Composer")
+                        .accessibilityLabel(isComposerExpanded ? "Collapse Composer" : "Expand Composer")
+                        .transition(.opacity)
+                    }
+
                     // No minimum: the buttons and pills on either side carry their own air.
                     Spacer(minLength: 0)
 
@@ -204,7 +215,7 @@ struct ComposerView: View {
 
                     ComposerRunControls(canSend: canSend, onSend: handleSend)
                 }
-                .padding(.top, (isEmptyState ? AppSpacing.emptyStateDraftToolbarGap : AppSpacing.composerDraftToolbarGap) - AppSpacing.xSmall)
+                .padding(.top, AppSpacing.composerDraftToolbarGap - AppSpacing.xSmall)
             }
             .padding(.top, AppSpacing.composerCardTop)
             .padding(.bottom, AppSpacing.composerCardBottom)
@@ -223,7 +234,7 @@ struct ComposerView: View {
             // The guide sits on a container: SwiftUI ignores an alignment guide set inside an
             // `if` branch of the overlay, which put the menu over the composer.
             .overlay(alignment: .topLeading) {
-                let mentions = mentionQuery.map(mentionMatches(for:)) ?? []
+                let mentions = activeMentionCandidates
                 let matches = mentions.isEmpty ? commandMatches : []
                 VStack(spacing: 0) {
                     if !mentions.isEmpty {
@@ -284,6 +295,32 @@ struct ComposerView: View {
             guard let trigger = contextPreviewTrigger, !trigger.isBusy else { return }
             appState.conversationRuns.refreshContextUsagePreview(conversationID: trigger.conversationID, modelSource: trigger.modelSource)
         }
+        .task(id: mentionLoadTrigger) {
+            guard let query = mentionLoadTrigger.query else {
+                mentionCandidates = []
+                mentionCandidatesQuery = nil
+                return
+            }
+            let conversationMatches = conversationMentionMatches(for: query)
+            let workspaceURL = mentionLoadTrigger.workspaceURL
+            let directoryPart = query.directoryPart
+            let namePrefix = query.namePrefix
+            let fileMatches: [ComposerMentionCandidate]
+            if let workspaceURL {
+                fileMatches = await Task.detached(priority: .userInitiated) {
+                    ComposerMentionProvider.candidates(
+                        workspaceURL: workspaceURL,
+                        directoryPart: directoryPart,
+                        namePrefix: namePrefix
+                    )
+                }.value
+            } else {
+                fileMatches = []
+            }
+            guard !Task.isCancelled else { return }
+            mentionCandidates = conversationMatches + fileMatches
+            mentionCandidatesQuery = query
+        }
         .onChange(of: window.chat.draft) { _, newDraft in
             commandSelection = 0
             mentionSelection = 0
@@ -334,6 +371,7 @@ struct ComposerView: View {
 
     @MainActor
     private func pickFiles() {
+        let target = window.chat.currentAttachmentTarget()
         let panel = NSOpenPanel()
         panel.allowsMultipleSelection = true
         panel.canChooseDirectories = false
@@ -341,19 +379,15 @@ struct ComposerView: View {
         panel.canChooseFiles = true
         panel.begin { response in
             guard response == .OK else { return }
-            importFiles(panel.urls.map { HostFileSelection.openPanelSelection(url: $0) })
+            importFiles(panel.urls.map { HostFileSelection.openPanelSelection(url: $0) }, target: target)
         }
     }
 
     @MainActor
-    private func importFiles(_ selections: [HostFileSelection]) {
+    private func importFiles(_ selections: [HostFileSelection], target: ChatStore.ComposerAttachmentTarget? = nil) {
+        let resolvedTarget = target ?? window.chat.currentAttachmentTarget()
         Task { @MainActor in
-            // Preserve the user's picker order and retain already committed
-            // files if a later selection fails.
-            for selection in selections {
-                do { try await window.chat.addAttachment(from: selection) }
-                catch { window.chat.errorMessage = error.localizedDescription }
-            }
+            await window.chat.importAttachments(from: selections, target: resolvedTarget)
         }
     }
 

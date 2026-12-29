@@ -26,6 +26,9 @@ struct MessageListView: View {
     @State private var viewport = TranscriptViewportState()
     /// Changing it rebuilds the scroll view, as switching conversations does.
     @State private var layoutGeneration = 0
+    /// Target user message auto-expanded by a search jump; keyed by token so repeat jumps
+    /// to the same message re-expand it if the user collapsed it in between.
+    @State private var autoExpandedUserJump: (messageID: UUID, token: UUID)? = nil
     @Environment(AppState.self) private var appState
     @Environment(WindowSession.self) private var window
 
@@ -56,6 +59,7 @@ struct MessageListView: View {
                             isCurrentRun: currentRunIDs.contains(entry.id),
                             isRunActive: isRunActive,
                             isRetractable: entry.message.id == retractableMessageID,
+                            autoExpandToken: autoExpandedUserJump?.messageID == entry.message.id ? autoExpandedUserJump?.token : nil,
                             onRetract: { onRetract(entry.message.id) },
                             onSelectionBecameActive: {
                                 coordinator.textSelectionBecameActive()
@@ -161,6 +165,9 @@ struct MessageListView: View {
             }
             .onAppear {
                 coordinator.recordUserMessageID(messages.last(where: \.isUserPrompt)?.id)
+                if performPendingMessageJump(entries: entries, proxy: proxy) {
+                    return
+                }
                 if let target = viewport.rebuildTarget {
                     // Rebuilt after a blank viewport while the user was reading earlier rows.
                     viewport.rebuildTarget = nil
@@ -169,6 +176,9 @@ struct MessageListView: View {
                 } else {
                     scrollToBottom(proxy: proxy, entryID: entries.last?.id)
                 }
+            }
+            .onChange(of: window.pendingMessageJump) { _, _ in
+                performPendingMessageJump(entries: entries, proxy: proxy)
             }
             .onChange(of: scrollChangeToken) {
                 if coordinator.shouldScrollOnMessageUpdate(messages: messages) {
@@ -229,6 +239,25 @@ struct MessageListView: View {
         withAnimation(AppMotion.resolved(AppMotion.panel)) {
             proxy.scrollTo(id, anchor: .top)
         }
+    }
+
+    @discardableResult
+    private func performPendingMessageJump(
+        entries: [TranscriptTurnGrouping.Entry],
+        proxy: ScrollViewProxy
+    ) -> Bool {
+        guard let jump = window.pendingMessageJump, jump.conversationID == window.conversationID else {
+            return false
+        }
+        window.pendingMessageJump = nil
+        guard let entryID = TranscriptTurnGrouping.entryID(containing: jump.messageID, in: entries) else {
+            return false
+        }
+        autoExpandedUserJump = (messageID: jump.messageID, token: jump.token)
+        coordinator.userScrolledAway()
+        proxy.scrollTo(entryID, anchor: .top)
+        DispatchQueue.main.async { proxy.scrollTo(entryID, anchor: .top) }
+        return true
     }
 
     /// The trailing Compact status line's scroll identity.
@@ -426,12 +455,17 @@ private struct TranscriptEntryView: View, Equatable {
     let isCurrentRun: Bool
     let isRunActive: Bool
     let isRetractable: Bool
+    var autoExpandToken: UUID? = nil
     let onRetract: @MainActor () -> Void
     let onSelectionBecameActive: @MainActor () -> Void
     let onCollapse: @MainActor () -> Void
 
     nonisolated static func == (lhs: TranscriptEntryView, rhs: TranscriptEntryView) -> Bool {
-        lhs.entry == rhs.entry && lhs.isCurrentRun == rhs.isCurrentRun && lhs.isRunActive == rhs.isRunActive && lhs.isRetractable == rhs.isRetractable
+        lhs.entry == rhs.entry
+            && lhs.isCurrentRun == rhs.isCurrentRun
+            && lhs.isRunActive == rhs.isRunActive
+            && lhs.isRetractable == rhs.isRetractable
+            && lhs.autoExpandToken == rhs.autoExpandToken
     }
 
     var body: some View {
@@ -494,6 +528,7 @@ private struct TranscriptEntryView: View, Equatable {
                 hiddenToolCallIDs: hiddenIDs,
                 allowsFork: !isRunActive,
                 showsRetract: isRetractable,
+                autoExpandToken: autoExpandToken,
                 onRetract: onRetract,
                 onSelectionBecameActive: onSelectionBecameActive,
                 onCollapse: onCollapse
@@ -569,12 +604,17 @@ private struct MessageRow: View, Equatable {
     var hiddenToolCallIDs: Set<UUID> = []
     var allowsFork = false
     var showsRetract = false
+    var autoExpandToken: UUID? = nil
     var onRetract: (@MainActor () -> Void)? = nil
     var onSelectionBecameActive: (@MainActor () -> Void)? = nil
     var onCollapse: (@MainActor () -> Void)? = nil
 
     nonisolated static func == (lhs: MessageRow, rhs: MessageRow) -> Bool {
-        lhs.row == rhs.row && lhs.hiddenToolCallIDs == rhs.hiddenToolCallIDs && lhs.allowsFork == rhs.allowsFork && lhs.showsRetract == rhs.showsRetract
+        lhs.row == rhs.row
+            && lhs.hiddenToolCallIDs == rhs.hiddenToolCallIDs
+            && lhs.allowsFork == rhs.allowsFork
+            && lhs.showsRetract == rhs.showsRetract
+            && lhs.autoExpandToken == rhs.autoExpandToken
     }
 
     private var message: ChatMessage { row.message }
@@ -768,6 +808,7 @@ private struct MessageRow: View, Equatable {
     private var userTextContent: some View {
         UserMessageTextView(
             content: scheduledMessage?.body ?? message.content,
+            autoExpandToken: autoExpandToken,
             onCollapse: onCollapse,
             onSelectionBecameActive: onSelectionBecameActive
         )
@@ -873,11 +914,25 @@ enum UserMessageCollapse {
 
 private struct UserMessageTextView: View {
     let content: String
+    var autoExpandToken: UUID? = nil
     var onCollapse: (@MainActor () -> Void)? = nil
     var onSelectionBecameActive: (() -> Void)? = nil
-    @State private var isExpanded = false
+    @State private var isExpanded: Bool
     /// The rendered message's natural height, measured before the collapsed clamp.
     @State private var measuredHeight: CGFloat = 0
+
+    init(
+        content: String,
+        autoExpandToken: UUID? = nil,
+        onCollapse: (@MainActor () -> Void)? = nil,
+        onSelectionBecameActive: (() -> Void)? = nil
+    ) {
+        self.content = content
+        self.autoExpandToken = autoExpandToken
+        self.onCollapse = onCollapse
+        self.onSelectionBecameActive = onSelectionBecameActive
+        self._isExpanded = State(initialValue: autoExpandToken != nil)
+    }
 
     private var isCollapsible: Bool {
         UserMessageCollapse.isCollapsible(measuredHeight: measuredHeight, collapsedMaximum: collapsedMaxHeight)
@@ -904,6 +959,9 @@ private struct UserMessageTextView: View {
         .fixedSize(horizontal: false, vertical: true)
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
             if abs(height - measuredHeight) > 1 { measuredHeight = height }
+        }
+        .onChange(of: autoExpandToken) { _, token in
+            if token != nil { isExpanded = true }
         }
         .frame(maxHeight: isCollapsed ? collapsedMaxHeight : nil, alignment: .top)
         .mask {
@@ -1701,6 +1759,14 @@ enum TranscriptTurnGrouping {
     struct FrozenFold: Equatable, Sendable {
         let anchorID: UUID
         let foldedCount: Int
+    }
+
+    static func entryID(containing messageID: UUID, in entries: [Entry]) -> UUID? {
+        entries.first { entry in
+            entry.id == messageID
+                || entry.row.message.id == messageID
+                || (entry.history?.contains(where: { $0.message.id == messageID }) == true)
+        }?.id
     }
 
     static func project(_ messages: [ChatMessage], isRunActive: Bool = false, frozenFold: FrozenFold? = nil) -> [Entry] {

@@ -4,6 +4,13 @@ All notable behavior and architecture changes to Limare are recorded here. Entri
 
 ## Unreleased
 
+## 0.1.18 — 2026-12-29
+
+- Mac 和远程网页都能按正文搜索历史会话，远程网页也能查看更详细的任务执行进度。
+- 改进图片和附件导入。导入期间切换会话，附件仍会回到原会话。
+- 新增 DeepSeek 语音识别和朗读预设，文件预览可以记住滚动位置。
+- 电脑操作改用内置 cua-driver MCP 技能，改进工具调用、上下文压缩和项目记忆隔离。
+
 ## 0.1.17 — 2026-12-06
 
 - **工作区与子代理**：在工作区查看子代理任务，改进任务展示与执行结果处理。

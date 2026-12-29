@@ -66,7 +66,6 @@ enum ExtensionCardColor: String, Codable, CaseIterable, Sendable, Hashable {
 }
 
 enum ExtensionCardOrigin: Equatable, Sendable {
-    case builtInComputerUse
     case skill(id: String)
     case standaloneMCP(serverID: String)
     case standaloneHook(sourceID: UUID)
@@ -146,8 +145,7 @@ enum ExtensionCardProjection {
     static func build(
         skills: SkillStore,
         mcp: MCPStore,
-        hooks: HookStore,
-        computerUse: ComputerUseActivationStore
+        hooks: HookStore
     ) -> [ExtensionCardItem] {
         var statuses: [String: MCPServerStatus] = [:]
         for server in mcp.servers {
@@ -167,8 +165,6 @@ enum ExtensionCardProjection {
             mcpStatuses: statuses,
             hookSources: hooks.sources,
             isHookTrusted: { hooks.isTrusted(source: $0) },
-            computerUseStatus: computerUse.capabilityStatus,
-            isComputerUseGloballyEnabled: computerUse.isGloballyEnabled,
             usageCounts: usageCounts
         )
     }
@@ -179,53 +175,12 @@ enum ExtensionCardProjection {
         mcpStatuses: [String: MCPServerStatus],
         hookSources: [HookSource],
         isHookTrusted: (HookSource) -> Bool,
-        computerUseStatus: ComputerUseCapabilityStatus,
-        isComputerUseGloballyEnabled: Bool,
         usageCounts: [String: Int] = [:]
     ) -> [ExtensionCardItem] {
         var cards: [ExtensionCardItem] = []
 
-        // 1. Built-in Computer Use card (always pinned first)
-        let cuReadiness: ExtensionCardReadiness = {
-            guard isComputerUseGloballyEnabled else { return .disabled }
-            switch computerUseStatus {
-            case .disabled:
-                return .disabled
-            case .ready:
-                return .ready
-            case .needsScreenRecording:
-                return .needsAttention(String(localized: "Needs Screen Recording permission"))
-            case .needsAccessibility:
-                return .needsAttention(String(localized: "Needs Accessibility permission"))
-            case .runtimeUnavailable:
-                return .needsAttention(String(localized: "Runtime unavailable"))
-            }
-        }()
-        let cuDescription = String(localized: "Observe the screen and control Mac apps directly when enabled.")
-        cards.append(ExtensionCardItem(
-            id: "builtin:computer-use",
-            origin: .builtInComputerUse,
-            title: String(localized: "Computer Use"),
-            subtitle: cuSubtitle(for: cuReadiness, fallback: cuDescription),
-            description: cuDescription,
-            iconSymbol: validSymbol("display"),
-            monogram: "C",
-            color: .slate,
-            scopeLabel: String(localized: "Built-in"),
-            isWorkspaceScoped: false,
-            examples: [
-                String(localized: "Open System Settings and check my battery health"),
-                String(localized: "Inspect the currently active app window and summarize what is on screen")
-            ],
-            isEnabled: isComputerUseGloballyEnabled,
-            readiness: cuReadiness,
-            primarySkill: nil,
-            linkedMCPServers: [],
-            addedAt: .distantPast,
-            usageCount: usageCounts["builtin:computer-use"] ?? 0
-        ))
-
-        // 2. Visible Skill cards (claiming any linked MCP servers)
+        // 1. Visible Skill cards (claiming any linked MCP servers)
+        let builtInSkillsRoot = SkillScanner.builtInSkillsRoot().standardizedFileURL
         var claimedMCPIDs = Set<String>()
         for skill in skills where !skill.isHidden {
             let linked = resolveLinkedMCPServers(requestedIDs: skill.mcpServers, from: mcpServers)
@@ -243,6 +198,7 @@ enum ExtensionCardProjection {
                 subtitle = desc.isEmpty ? skill.location.displayName : desc
             }
 
+            let isBuiltInRoot = skill.location.rootURL.standardizedFileURL == builtInSkillsRoot
             let skillUsage = (usageCounts["skill:\(skill.id)"] ?? 0)
                 + linked.reduce(0) { $0 + (usageCounts["mcp:\($1.id)"] ?? 0) }
             cards.append(ExtensionCardItem(
@@ -254,7 +210,7 @@ enum ExtensionCardProjection {
                 iconSymbol: validSymbol(skill.icon),
                 monogram: makeMonogram(from: skill.name),
                 color: skill.color ?? .deterministic(for: skill.id),
-                scopeLabel: skill.location.displayName,
+                scopeLabel: isBuiltInRoot ? String(localized: "Built-in") : skill.location.displayName,
                 isWorkspaceScoped: skill.location.isWorkspace,
                 examples: Array(skill.examples.prefix(3)),
                 isEnabled: isEnabled,
@@ -354,10 +310,10 @@ enum ExtensionCardProjection {
             ))
         }
 
-        // Sort: Built-in pinned first, then enabled sorted by title, then disabled sorted by title.
+        // Sort: Built-in Computer Use pinned first, then enabled sorted by title, then disabled sorted by title.
         return cards.sorted { lhs, rhs in
-            let lhsBuiltIn = lhs.origin == .builtInComputerUse
-            let rhsBuiltIn = rhs.origin == .builtInComputerUse
+            let lhsBuiltIn = lhs.id == ExtensionGroupStore.builtInComputerUseCardID
+            let rhsBuiltIn = rhs.id == ExtensionGroupStore.builtInComputerUseCardID
             if lhsBuiltIn != rhsBuiltIn {
                 return lhsBuiltIn
             }
@@ -372,13 +328,6 @@ enum ExtensionCardProjection {
         let keys: Set<URLResourceKey> = [.addedToDirectoryDateKey, .creationDateKey, .contentModificationDateKey]
         let values = try? url.resourceValues(forKeys: keys)
         return values?.addedToDirectoryDate ?? values?.creationDate ?? values?.contentModificationDate
-    }
-
-    private static func cuSubtitle(for readiness: ExtensionCardReadiness, fallback: String) -> String {
-        if case .needsAttention(let reason) = readiness {
-            return reason
-        }
-        return fallback
     }
 
     private static func resolveLinkedMCPServers(requestedIDs: [String], from allServers: [MCPServerConfig]) -> [MCPServerConfig] {
@@ -462,6 +411,7 @@ struct ExtensionCustomGroup: Identifiable, Codable, Equatable, Sendable {
 struct ExtensionGroupsPayload: Codable, Equatable, Sendable {
     var groups: [ExtensionCustomGroup] = []
     var hasSeededBuiltInGroup: Bool? = nil
+    var isUngroupedCollapsed: Bool? = nil
 }
 
 enum ExtensionGroupSectionKind: Hashable, Sendable {
@@ -489,9 +439,11 @@ struct ExtensionGroupSection: Identifiable, Equatable, Sendable {
 @Observable
 final class ExtensionGroupStore {
     static let builtInPresetGroupID = UUID(uuidString: "00000000-0000-0000-0000-000000000001")!
-    static let builtInComputerUseCardID = "builtin:computer-use"
+    nonisolated static let builtInComputerUseCardID = "skill:\(BuiltInComputerUseSkill.skillID)"
+    nonisolated static let legacyBuiltInComputerUseCardID = "builtin:computer-use"
 
     private(set) var groups: [ExtensionCustomGroup] = []
+    private(set) var isUngroupedCollapsed: Bool = false
     private let fileURL: URL
 
     init(storageRootURL: URL = LimareStorage.defaultRoot) {
@@ -500,8 +452,13 @@ final class ExtensionGroupStore {
            let data = try? Data(contentsOf: fileURL),
            let payload = try? JSONDecoder().decode(ExtensionGroupsPayload.self, from: data) {
             self.groups = payload.groups
+            self.isUngroupedCollapsed = payload.isUngroupedCollapsed ?? false
+            var didMutate = migrateLegacyComputerUseCardIDs()
             if payload.hasSeededBuiltInGroup != true {
                 seedBuiltInGroupIfNeeded()
+                didMutate = true
+            }
+            if didMutate {
                 persist()
             }
         } else {
@@ -514,6 +471,19 @@ final class ExtensionGroupStore {
             ]
             persist()
         }
+    }
+
+    private func migrateLegacyComputerUseCardIDs() -> Bool {
+        var didChange = false
+        for index in groups.indices {
+            guard groups[index].cardIDs.contains(Self.legacyBuiltInComputerUseCardID) else { continue }
+            let mapped = groups[index].cardIDs.map {
+                $0 == Self.legacyBuiltInComputerUseCardID ? Self.builtInComputerUseCardID : $0
+            }
+            groups[index].cardIDs = deduplicated(mapped)
+            didChange = true
+        }
+        return didChange
     }
 
     private func seedBuiltInGroupIfNeeded() {
@@ -581,6 +551,17 @@ final class ExtensionGroupStore {
     func toggleCollapsed(id: UUID) {
         guard let index = groups.firstIndex(where: { $0.id == id }) else { return }
         groups[index].isCollapsed.toggle()
+        persist()
+    }
+
+    func setUngroupedCollapsed(_ isCollapsed: Bool) {
+        guard isUngroupedCollapsed != isCollapsed else { return }
+        isUngroupedCollapsed = isCollapsed
+        persist()
+    }
+
+    func toggleUngroupedCollapsed() {
+        isUngroupedCollapsed.toggle()
         persist()
     }
 
@@ -672,7 +653,11 @@ final class ExtensionGroupStore {
         )
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        if let data = try? encoder.encode(ExtensionGroupsPayload(groups: groups, hasSeededBuiltInGroup: true)) {
+        if let data = try? encoder.encode(ExtensionGroupsPayload(
+            groups: groups,
+            hasSeededBuiltInGroup: true,
+            isUngroupedCollapsed: isUngroupedCollapsed
+        )) {
             try? data.write(to: fileURL, options: .atomic)
             try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fileURL.path)
         }

@@ -121,12 +121,6 @@ struct GeneralSettingsView: View {
                         onAction: { PrivacySettingsOpener.openNotificationSettings() }
                     )
                 }
-
-                SettingsDivider()
-
-                // A global app capability. Conversation policies (Subagent) live in the
-                // Composer, not here.
-                ComputerUseCapabilitySettingsRow()
             }
             .task {
                 notificationsDenied = await appState.backgroundNotifier.isDenied()
@@ -219,88 +213,6 @@ private struct LanguageSettingsRow: View {
                 actionTitle: "Restart Now",
                 onAction: { AppLanguage.relaunch() }
             )
-        }
-    }
-}
-
-/// Global Computer Use preference. The toggle is the user's choice; OS permission and runtime
-/// facts are reported separately and never flip it. Execution authority is still granted per Run.
-/// Problems stay on screen until fixed; "ready" is a confirmation that shows once, when the user
-/// turns Computer Use on or grants the missing permission, and then goes away.
-private struct ComputerUseCapabilitySettingsRow: View {
-    @Environment(AppState.self) private var appState
-    @State private var confirmsReady = false
-    @State private var confirmationTask: Task<Void, Never>?
-
-    private var store: ComputerUseActivationStore { appState.computerUseActivation }
-
-    var body: some View {
-        SettingsRow("Computer Use") {
-            Toggle(
-                "",
-                isOn: Binding(
-                    get: { store.isGloballyEnabled },
-                    set: { enabled in Task { await store.setGloballyEnabled(enabled) } }
-                )
-            )
-            .toggleStyle(.switch)
-            .controlSize(.small)
-            .labelsHidden()
-            .accessibilityIdentifier("settings.general.computerUse")
-            .accessibilityLabel("Computer Use")
-        }
-        .onAppear { store.refreshReadiness() }
-        #if canImport(AppKit)
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            store.refreshReadiness()
-        }
-        #endif
-        .onChange(of: store.capabilityStatus) { previous, current in
-            switch (previous, current) {
-            case (.disabled, .ready), (.needsScreenRecording, .ready), (.needsAccessibility, .ready):
-                confirmReady()
-            case (_, .ready):
-                break
-            default:
-                confirmationTask?.cancel()
-                confirmsReady = false
-            }
-        }
-        .onDisappear {
-            confirmationTask?.cancel()
-            confirmsReady = false
-        }
-
-        switch store.capabilityStatus {
-        case .disabled:
-            EmptyView()
-        case .ready:
-            if confirmsReady {
-                InlineStatus(kind: .success, message: "Ready. Each action still requires app approval and the current permission mode.")
-                    .accessibilityIdentifier("settings.general.computerUse.status")
-                    .transition(.opacity)
-            }
-        case .needsScreenRecording:
-            InlineStatus(kind: .warning, message: "Enabled, but macOS Screen Recording permission is missing.",
-                         actionTitle: "Open System Settings") { PrivacySettingsOpener.openScreenRecordingSettings() }
-                .accessibilityIdentifier("settings.general.computerUse.status")
-        case .needsAccessibility:
-            InlineStatus(kind: .warning, message: "Enabled, but macOS Accessibility permission is missing for app control.",
-                         actionTitle: "Open System Settings") { AccessibilitySettingsOpener.openAccessibilitySettings() }
-                .accessibilityIdentifier("settings.general.computerUse.status")
-        case .runtimeUnavailable:
-            InlineStatus(kind: .error, message: "Enabled, but the Computer Use runtime is unavailable.")
-                .accessibilityIdentifier("settings.general.computerUse.status")
-        }
-    }
-
-    private func confirmReady() {
-        confirmationTask?.cancel()
-        withAnimation(AppMotion.resolved(AppMotion.confirm)) { confirmsReady = true }
-        confirmationTask = Task { @MainActor in
-            try? await Task.sleep(for: .seconds(3))
-            guard !Task.isCancelled else { return }
-            withAnimation(AppMotion.resolved(AppMotion.confirmHold)) { confirmsReady = false }
         }
     }
 }

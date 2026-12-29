@@ -41,7 +41,6 @@ public final class MacMicrophonePermissionAuthorizer: MicrophonePermissionAuthor
 
 public enum PrivacySettingsOpener: Sendable {
     public static let microphoneSettingsURL = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")
-    public static let screenRecordingSettingsURL = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")
     public static let privacySecuritySettingsURL = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Security")
     public static let notificationSettingsURL = URL(string: "x-apple.systempreferences:com.apple.preference.notifications")
 
@@ -62,19 +61,6 @@ public enum PrivacySettingsOpener: Sendable {
     public static func openNotificationSettings() {
         #if canImport(AppKit)
         if let url = notificationSettingsURL {
-            NSWorkspace.shared.open(url)
-        }
-        #endif
-    }
-
-    @MainActor
-    public static func openScreenRecordingSettings() {
-        #if canImport(AppKit)
-        if let url = screenRecordingSettingsURL,
-           NSWorkspace.shared.open(url) {
-            return
-        }
-        if let url = privacySecuritySettingsURL {
             NSWorkspace.shared.open(url)
         }
         #endif

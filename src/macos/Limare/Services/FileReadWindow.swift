@@ -25,7 +25,19 @@ enum FileReadWindow {
         return .success((start, count))
     }
 
-    static func apply(_ content: String, offset: Double?, limit: Double?, maximumBytes: Int) -> Result<String, Failure> {
+    static func linePrefix(for lineNumber: Int) -> String {
+        let digits = String(lineNumber)
+        let padding = max(0, 6 - digits.count)
+        return String(repeating: " ", count: padding) + digits + "\t"
+    }
+
+    static func apply(
+        _ content: String,
+        offset: Double?,
+        limit: Double?,
+        maximumBytes: Int,
+        includeLineNumbers: Bool = false
+    ) -> Result<String, Failure> {
         let start: Int
         let count: Int
         switch parseBounds(offset: offset, limit: limit) {
@@ -35,10 +47,15 @@ enum FileReadWindow {
         case .failure(let failure):
             return .failure(failure)
         }
-        if offset == nil, limit == nil, content.utf8.count <= maximumBytes { return .success(content) }
+        if content.isEmpty {
+            return start == 1 ? .success("") : .failure(.offsetPastEnd(offset: start, lineCount: 0))
+        }
+        if !includeLineNumbers, offset == nil, limit == nil, content.utf8.count <= maximumBytes {
+            return .success(content)
+        }
 
         var lines = content.components(separatedBy: "\n")
-        if content.hasSuffix("\n") { lines.removeLast() }
+        if lines.last == "" { lines.removeLast() }
         let lineCount = lines.count
         guard start <= max(lineCount, 1) else { return .failure(.offsetPastEnd(offset: start, lineCount: lineCount)) }
         let (sum, overflow) = (start - 1).addingReportingOverflow(count)
@@ -49,18 +66,22 @@ enum FileReadWindow {
         var index = start - 1
         while index < end {
             let line = lines[index]
+            let lineNumber = index + 1
+            let prefixText = includeLineNumbers ? Self.linePrefix(for: lineNumber) : ""
+            let formattedBytes = prefixText.utf8.count + line.utf8.count
             let separator = index == start - 1 ? 0 : 1
-            if used + separator + line.utf8.count > maximumBytes {
+            if used + separator + formattedBytes > maximumBytes {
                 guard index == start - 1 else {
                     return .success(output + "\n… stopped at line \(index) of \(lineCount); continue with offset \(index + 1) …")
                 }
-                let cut = prefix(line, maximumBytes: maximumBytes)
-                var note = "\n… line \(index + 1) is longer than the read limit and was cut at \(cut.utf8.count) of \(line.utf8.count) bytes; read the rest of it with shell_execute"
-                note += index + 1 < lineCount ? "; continue with offset \(index + 2) …" : " …"
-                return .success(cut + note)
+                let contentBudget = max(0, maximumBytes - prefixText.utf8.count)
+                let cut = prefix(line, maximumBytes: contentBudget)
+                var note = "\n… line \(lineNumber) is longer than the read limit and was cut at \(cut.utf8.count) of \(line.utf8.count) bytes; read the rest of it with shell_execute"
+                note += lineNumber < lineCount ? "; continue with offset \(index + 2) …" : " …"
+                return .success(prefixText + cut + note)
             }
-            output += (separator == 1 ? "\n" : "") + line
-            used += separator + line.utf8.count
+            output += (separator == 1 ? "\n" : "") + prefixText + line
+            used += separator + formattedBytes
             index += 1
         }
         if end < lineCount {

@@ -13,6 +13,15 @@ open class MarkdownTextView: PlatformView {
         didSet { syncContextViewHandlers() }
     }
 
+    #if canImport(AppKit)
+        open var linkMenuHandler: ((LinkPayload) -> NSMenu?)? {
+            didSet {
+                (textLabelView as? any LinkMenuProvidingLabel)?.linkMenuProvider = linkMenuHandler
+                syncContextViewHandlers()
+            }
+        }
+    #endif
+
     open var codePreviewHandler: ((String?, NSAttributedString) -> Void)? {
         didSet { syncContextViewHandlers() }
     }

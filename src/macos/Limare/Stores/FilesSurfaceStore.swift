@@ -51,6 +51,7 @@ public final class FilesSurfaceStore {
     public private(set) var treeNodes: [FileTreeNode] = []
     public private(set) var expandedPaths: Set<String> = []
     public private(set) var previewState: FilePreviewState = .idle
+    public var showsSource: Bool = false
     public private(set) var isLoadingTree: Bool = false
     public private(set) var treeErrorMessage: String? = nil
 
@@ -91,11 +92,13 @@ public final class FilesSurfaceStore {
                 selectedFileURL = nil
                 previewSource = nil
                 previewState = .idle
+                showsSource = false
             }
         } else if case .workspace = previewSource {
             selectedFileURL = nil
             previewSource = nil
             previewState = .idle
+            showsSource = false
         }
 
         if let url {
@@ -144,8 +147,12 @@ public final class FilesSurfaceStore {
             return
         }
 
+        let newSource = FilePreviewSource.workspace(standardized)
+        if previewSource?.identity != newSource.identity {
+            showsSource = false
+        }
         selectedFileURL = standardized
-        previewSource = .workspace(standardized)
+        previewSource = newSource
         reloadTree(for: root)
         loadPreview(for: standardized, displayName: standardized.lastPathComponent)
     }
@@ -163,8 +170,12 @@ public final class FilesSurfaceStore {
         let file = url.standardizedFileURL.resolvingSymlinksInPath()
         var isDirectory: ObjCBool = false
         guard FileManager.default.fileExists(atPath: file.path, isDirectory: &isDirectory), !isDirectory.boolValue else { return }
+        let newSource = FilePreviewSource.external(file)
+        if previewSource?.identity != newSource.identity {
+            showsSource = false
+        }
         selectedFileURL = nil
-        previewSource = .external(file)
+        previewSource = newSource
         loadPreview(for: file)
     }
 
@@ -193,8 +204,12 @@ public final class FilesSurfaceStore {
             return
         }
 
+        let newSource = FilePreviewSource.attachment(id: attachment.id, filename: attachment.filename, url: standardized)
+        if previewSource?.identity != newSource.identity {
+            showsSource = false
+        }
         selectedFileURL = nil
-        previewSource = .attachment(id: attachment.id, filename: attachment.filename, url: standardized)
+        previewSource = newSource
         loadPreview(for: standardized, displayName: attachment.filename)
     }
 
@@ -218,8 +233,11 @@ public final class FilesSurfaceStore {
             return
         }
 
-        selectedFileURL = nil
         let source = FilePreviewSource.artifact(id: id, filename: descriptor.filename, url: standardized)
+        if previewSource?.identity != source.identity {
+            showsSource = false
+        }
+        selectedFileURL = nil
         previewSource = source
         loadPreview(for: standardized, displayName: descriptor.filename)
     }
@@ -431,6 +449,7 @@ public final class FilesSurfaceStore {
         selectedFileURL = nil
         previewSource = nil
         previewState = .idle
+        showsSource = false
     }
 
     // MARK: - Tree Construction
@@ -491,7 +510,8 @@ public final class FilesSurfaceStore {
                     FileTreeNode(
                         url: entry,
                         name: name,
-                        isDirectory: false
+                        isDirectory: false,
+                        sfSymbol: FilePreviewClassifier.sfSymbol(for: entry)
                     )
                 )
             }

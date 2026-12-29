@@ -188,14 +188,19 @@ enum ToolMechanicalTerminalFact: Codable, Sendable, Equatable {
         materialized: Bool,
         reopened: Bool
     )
-    /// Bounded mechanical Computer Use terminal truth (Item 4).
-    /// Carries strictly mechanical execution facts: result status, action kind, whether OS event
-    /// may have commenced, and transient input release outcome. Zero GUI semantic verdicts.
+    /// Legacy Computer Use transient input release wire shape kept for decoding historical conversations.
+    enum LegacyComputerUseTransientReleaseOutcome: Codable, Sendable, Equatable {
+        case notApplicable
+        case released
+        case failed(String)
+    }
+
+    /// Bounded mechanical Computer Use terminal truth preserved for decoding historical conversations.
     case computerUse(
-        status: ComputerUseActionResultStatus,
-        actionKind: ComputerUseActionKind,
+        status: String,
+        actionKind: String,
         osEventStarted: Bool,
-        transientReleaseOutcome: ComputerUseTransientReleaseOutcome?
+        transientReleaseOutcome: LegacyComputerUseTransientReleaseOutcome?
     )
 
     /// Bounded shell terminal metadata, or nil when this fact is not a shell fact.
@@ -233,6 +238,8 @@ struct ToolExecutionOutcome: Sendable {
     let endsTurn: Bool
     /// How the user resolved a question card, kept on the record for the transcript.
     let questionResolution: RecordedQuestionResolution?
+    /// Runtime-only suffix appended by lifecycle hooks (never inferred by scraping tool content).
+    let hookContextSuffix: String?
 
     init(
         content: String,
@@ -243,7 +250,8 @@ struct ToolExecutionOutcome: Sendable {
         resultParts: [ToolResultPart]? = nil,
         mechanicalTerminalFact: ToolMechanicalTerminalFact? = nil,
         endsTurn: Bool = false,
-        questionResolution: RecordedQuestionResolution? = nil
+        questionResolution: RecordedQuestionResolution? = nil,
+        hookContextSuffix: String? = nil
     ) {
         self.content = content
         self.isError = isError
@@ -253,6 +261,7 @@ struct ToolExecutionOutcome: Sendable {
         self.mechanicalTerminalFact = mechanicalTerminalFact
         self.endsTurn = endsTurn
         self.questionResolution = questionResolution
+        self.hookContextSuffix = hookContextSuffix
         if let resultParts {
             self.resultParts = resultParts
         } else if isError {
@@ -265,13 +274,20 @@ struct ToolExecutionOutcome: Sendable {
 
 extension ToolExecutionOutcome {
     /// The same outcome with `text` appended to what the model reads.
-    func appendingText(_ text: String) -> ToolExecutionOutcome {
+    func appendingText(_ text: String, hookContextSuffix: String? = nil) -> ToolExecutionOutcome {
         var parts = resultParts
         if parts.count == 1, case .text = parts[0] { parts = [.text(content + text)] } else { parts.append(.text(text)) }
+        let combinedHookSuffix: String?
+        switch (self.hookContextSuffix, hookContextSuffix) {
+        case (let existing?, let added?): combinedHookSuffix = existing + added
+        case (let existing?, nil): combinedHookSuffix = existing
+        case (nil, let added?): combinedHookSuffix = added
+        case (nil, nil): combinedHookSuffix = nil
+        }
         return ToolExecutionOutcome(content: content + text, isError: isError, approvalState: approvalState,
                                     durationMilliseconds: durationMilliseconds, attachments: attachments,
                                     resultParts: parts, mechanicalTerminalFact: mechanicalTerminalFact, endsTurn: endsTurn,
-                                    questionResolution: questionResolution)
+                                    questionResolution: questionResolution, hookContextSuffix: combinedHookSuffix)
     }
 }
 

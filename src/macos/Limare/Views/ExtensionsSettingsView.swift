@@ -21,7 +21,6 @@ struct ExtensionsSettingsView: View {
     @State private var migrationError: String?
     @State private var migrationInProgress = false
     @State private var groupStore = ExtensionGroupStore()
-    @State private var isUngroupedCollapsed = false
     @State private var showGroupEditorSheet = false
     @State private var editingGroupID: UUID?
     @State private var groupEditorNameDraft = ""
@@ -37,8 +36,7 @@ struct ExtensionsSettingsView: View {
         ExtensionCardProjection.build(
             skills: appState.skills,
             mcp: appState.mcp,
-            hooks: appState.hooks,
-            computerUse: appState.computerUseActivation
+            hooks: appState.hooks
         )
     }
 
@@ -645,7 +643,7 @@ struct ExtensionsSettingsView: View {
         case .custom(let id):
             return groupStore.groups.first(where: { $0.id == id })?.isCollapsed ?? false
         case .ungrouped:
-            return isUngroupedCollapsed
+            return groupStore.isUngroupedCollapsed
         }
     }
 
@@ -657,7 +655,7 @@ struct ExtensionsSettingsView: View {
             case .custom(let id):
                 groupStore.toggleCollapsed(id: id)
             case .ungrouped:
-                isUngroupedCollapsed.toggle()
+                groupStore.toggleUngroupedCollapsed()
             }
         }
     }
@@ -712,11 +710,6 @@ struct ExtensionsSettingsView: View {
 
     private func handleToggle(for card: ExtensionCardItem, isEnabled: Bool) {
         switch card.origin {
-        case .builtInComputerUse:
-            guard card.isEnabled != isEnabled else { return }
-            Task {
-                await appState.computerUseActivation.setGloballyEnabled(isEnabled)
-            }
         case .skill(let skillID):
             if card.primarySkill?.isEnabled != isEnabled {
                 appState.skills.setEnabled(isEnabled, for: skillID)
@@ -739,7 +732,6 @@ struct ExtensionsSettingsView: View {
     }
 
     private func syncExtensionReadiness() {
-        appState.computerUseActivation.refreshReadiness()
         appState.skills.rescan(workspaceURL: activeEffectiveWorkspaceURL ?? appState.workspace.url)
     }
 

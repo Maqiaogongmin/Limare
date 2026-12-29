@@ -120,7 +120,10 @@ extension MarkdownInlineNode {
             )
             if let underline = theme.colors.linkUnderline {
                 // Local paths need an affordance even when their label is an inline-code pill.
-                if URL(string: destination)?.isFileURL == true {
+                let isLocalPathDestination = URL(string: destination)?.isFileURL == true
+                    || (destination.hasPrefix("/") && !destination.hasPrefix("//"))
+                    || destination.hasPrefix("~/")
+                if isLocalPathDestination {
                     ans.addAttributes([
                         .underlineStyle: NSUnderlineStyle.single.rawValue,
                         .underlineColor: underline,

@@ -65,7 +65,9 @@ struct ArchivedConversationsSettingsView: View {
             case .standalone: guard group.project == nil else { return nil }
             case .project(let id): guard group.project?.id == id else { return nil }
             }
-            let rows = query.isEmpty ? group.conversations : group.conversations.filter { $0.displayTitle.localizedCaseInsensitiveContains(query) }
+            let rows = query.isEmpty ? group.conversations : group.conversations.filter {
+                ConversationSearch.matches(conversation: $0, query: query)
+            }
             return rows.isEmpty ? nil : ArchiveGroup(project: group.project, conversations: rows)
         }
     }

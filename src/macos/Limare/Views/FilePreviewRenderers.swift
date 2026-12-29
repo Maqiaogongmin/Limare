@@ -368,7 +368,52 @@ public enum MarkdownPreviewSegmentSplitter {
     }
 }
 
+private struct MarkdownScrollMetrics: Equatable {
+    let offsetY: CGFloat
+    let contentHeight: CGFloat
+    let containerHeight: CGFloat
+}
+
+@MainActor
+private final class MarkdownScrollRestoreState {
+    var pendingTargetY: CGFloat?
+    var lastRequestedY: CGFloat?
+    var settleWorkItem: DispatchWorkItem?
+
+    func beginRestore(targetY: Double) {
+        cancelSettle()
+        lastRequestedY = nil
+        pendingTargetY = targetY > 0 ? CGFloat(targetY) : nil
+    }
+
+    func finishRestore() {
+        cancelSettle()
+        pendingTargetY = nil
+        lastRequestedY = nil
+    }
+
+    func armSettleTimeout() {
+        guard settleWorkItem == nil else { return }
+        let item = DispatchWorkItem { [weak self] in
+            Task { @MainActor in
+                self?.finishRestore()
+            }
+        }
+        settleWorkItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: item)
+    }
+
+    func cancelSettle() {
+        settleWorkItem?.cancel()
+        settleWorkItem = nil
+    }
+}
+
 public struct MarkdownFilePreviewView: View {
+    @Environment(\.filePreviewScrollKey) private var scrollKey
+    @State private var scrollPosition = ScrollPosition(edge: .top)
+    @State private var restoreState = MarkdownScrollRestoreState()
+
     let source: String
     let fileURL: URL?
     /// The source instead of the rendering; switched from the preview toolbar.
@@ -411,6 +456,68 @@ public struct MarkdownFilePreviewView: View {
                     .padding(.vertical, AppSpacing.large)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .textSelection(.enabled)
+                }
+                .scrollPosition($scrollPosition)
+                .onScrollGeometryChange(for: MarkdownScrollMetrics.self) { geo in
+                    MarkdownScrollMetrics(
+                        offsetY: max(0, geo.contentOffset.y + geo.contentInsets.top),
+                        contentHeight: geo.contentSize.height,
+                        containerHeight: geo.containerSize.height
+                    )
+                } action: { _, metrics in
+                    guard metrics.contentHeight > 0, metrics.containerHeight > 0 else { return }
+                    if let targetY = restoreState.pendingTargetY {
+                        let maxY = max(0, metrics.contentHeight - metrics.containerHeight)
+                        let clamped = min(targetY, maxY)
+                        if maxY > 0 {
+                            if abs(metrics.offsetY - clamped) > 1.5,
+                               abs((restoreState.lastRequestedY ?? -.infinity) - clamped) > 0.5 {
+                                restoreState.lastRequestedY = clamped
+                                var transaction = Transaction()
+                                transaction.disablesAnimations = true
+                                withTransaction(transaction) {
+                                    scrollPosition.scrollTo(y: clamped)
+                                }
+                            }
+                            if metrics.contentHeight >= targetY + metrics.containerHeight - 1.0
+                                && abs(metrics.offsetY - clamped) <= 1.5 {
+                                restoreState.finishRestore()
+                            } else {
+                                restoreState.armSettleTimeout()
+                            }
+                        } else {
+                            restoreState.armSettleTimeout()
+                        }
+                    } else if let key = scrollKey {
+                        FilePreviewScrollStore.shared.setOffset(metrics.offsetY, for: key)
+                    }
+                }
+                .onScrollPhaseChange { _, newPhase in
+                    if newPhase == .interacting || newPhase == .tracking {
+                        restoreState.finishRestore()
+                    } else if newPhase == .idle {
+                        FilePreviewScrollStore.shared.flush()
+                    }
+                }
+                .onAppear {
+                    let savedY = FilePreviewScrollStore.shared.position(for: scrollKey)?.y ?? 0
+                    restoreState.beginRestore(targetY: savedY)
+                }
+                .onChange(of: scrollKey) { _, newKey in
+                    FilePreviewScrollStore.shared.flush()
+                    let savedY = FilePreviewScrollStore.shared.position(for: newKey)?.y ?? 0
+                    restoreState.beginRestore(targetY: savedY)
+                    if savedY == 0 {
+                        var transaction = Transaction()
+                        transaction.disablesAnimations = true
+                        withTransaction(transaction) {
+                            scrollPosition.scrollTo(y: 0)
+                        }
+                    }
+                }
+                .onDisappear {
+                    restoreState.cancelSettle()
+                    FilePreviewScrollStore.shared.flush()
                 }
                 .mask(
                     VStack(spacing: 0) {
@@ -572,6 +679,7 @@ private struct AnimatedImageRepresentable: NSViewRepresentable {
 // MARK: - Read-Only NSTextView Wrapper for Code and Plain Text
 
 public struct ReadOnlyTextViewRepresentable: NSViewRepresentable {
+    @Environment(\.filePreviewScrollKey) private var scrollKey
     let text: String
     let isMonospaced: Bool
 
@@ -579,6 +687,13 @@ public struct ReadOnlyTextViewRepresentable: NSViewRepresentable {
         self.text = text
         self.isMonospaced = isMonospaced
     }
+
+    @MainActor
+    public final class Coordinator {
+        let scrollRestorer = NSScrollViewScrollRestorer()
+    }
+
+    public func makeCoordinator() -> Coordinator { Coordinator() }
 
     public func makeNSView(context: Context) -> NSScrollView {
         let scrollView = NSScrollView()
@@ -608,6 +723,7 @@ public struct ReadOnlyTextViewRepresentable: NSViewRepresentable {
         textView.string = text
 
         scrollView.documentView = textView
+        context.coordinator.scrollRestorer.attach(to: scrollView, key: scrollKey)
         return scrollView
     }
 
@@ -621,6 +737,11 @@ public struct ReadOnlyTextViewRepresentable: NSViewRepresentable {
                 textView.string = text
             }
         }
+        context.coordinator.scrollRestorer.attach(to: scrollView, key: scrollKey)
+    }
+
+    public static func dismantleNSView(_ nsView: NSScrollView, coordinator: Coordinator) {
+        coordinator.scrollRestorer.detach()
     }
 }
 
@@ -937,7 +1058,112 @@ public struct PDFFilePreviewView: View {
 }
 
 private struct PDFKitViewRepresentable: NSViewRepresentable {
+    @Environment(\.filePreviewScrollKey) private var scrollKey
     let url: URL
+
+    @MainActor
+    final class Coordinator {
+        private weak var pdfView: PDFView?
+        private var activeKey: String?
+        private var isRestoring = false
+        private var pageObserver: NSObjectProtocol?
+        private var boundsObserver: NSObjectProtocol?
+
+        func attach(to pdfView: PDFView, key: String?) {
+            let viewChanged = self.pdfView !== pdfView
+            let keyChanged = self.activeKey != key
+            if viewChanged {
+                removeObservers()
+                self.pdfView = pdfView
+                pageObserver = NotificationCenter.default.addObserver(
+                    forName: .PDFViewVisiblePagesChanged,
+                    object: pdfView,
+                    queue: .main
+                ) { [weak self] _ in
+                    Task { @MainActor in
+                        self?.recordCurrentPosition()
+                    }
+                }
+                if let clipView = pdfView.documentView?.enclosingScrollView?.contentView {
+                    clipView.postsBoundsChangedNotifications = true
+                    boundsObserver = NotificationCenter.default.addObserver(
+                        forName: NSView.boundsDidChangeNotification,
+                        object: clipView,
+                        queue: .main
+                    ) { [weak self] _ in
+                        Task { @MainActor in
+                            self?.recordCurrentPosition()
+                        }
+                    }
+                }
+            }
+
+            guard viewChanged || keyChanged else { return }
+            if keyChanged && !viewChanged {
+                FilePreviewScrollStore.shared.flush()
+            }
+            activeKey = key
+            restoreIfNeeded(in: pdfView, key: key)
+        }
+
+        func restoreIfNeeded(in pdfView: PDFView, key: String?) {
+            guard let saved = FilePreviewScrollStore.shared.position(for: key),
+                  let pageIndex = saved.pdfPageIndex,
+                  let document = pdfView.document,
+                  pageIndex >= 0,
+                  pageIndex < document.pageCount,
+                  let page = document.page(at: pageIndex) else {
+                isRestoring = false
+                return
+            }
+            isRestoring = true
+            DispatchQueue.main.async { [weak self, weak pdfView] in
+                guard let self, let pdfView else { return }
+                let dest = PDFDestination(page: page, at: NSPoint(x: 0, y: saved.y))
+                pdfView.go(to: dest)
+                DispatchQueue.main.async { [weak self] in
+                    self?.isRestoring = false
+                }
+            }
+        }
+
+        func detach() {
+            removeObservers()
+            FilePreviewScrollStore.shared.flush()
+            pdfView = nil
+            isRestoring = false
+        }
+
+        private func recordCurrentPosition() {
+            guard !isRestoring,
+                  let pdfView,
+                  pdfView.window != nil,
+                  let key = activeKey,
+                  let document = pdfView.document,
+                  let destination = pdfView.currentDestination,
+                  let page = destination.page else { return }
+            let pageIndex = document.index(for: page)
+            guard pageIndex != NSNotFound, pageIndex >= 0 else { return }
+            FilePreviewScrollStore.shared.setPDFPosition(
+                pageIndex: pageIndex,
+                y: destination.point.y,
+                for: key
+            )
+        }
+
+        private func removeObservers() {
+            if let pageObserver {
+                NotificationCenter.default.removeObserver(pageObserver)
+                self.pageObserver = nil
+            }
+            if let boundsObserver {
+                NotificationCenter.default.removeObserver(boundsObserver)
+                self.boundsObserver = nil
+            }
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeNSView(context: Context) -> PDFView {
         let pdfView = PDFView()
@@ -947,13 +1173,20 @@ private struct PDFKitViewRepresentable: NSViewRepresentable {
         if let doc = PDFDocument(url: url) {
             pdfView.document = doc
         }
+        context.coordinator.attach(to: pdfView, key: scrollKey)
         return pdfView
     }
 
     func updateNSView(_ pdfView: PDFView, context: Context) {
         if pdfView.document?.documentURL != url {
             pdfView.document = PDFDocument(url: url)
+            context.coordinator.restoreIfNeeded(in: pdfView, key: scrollKey)
         }
+        context.coordinator.attach(to: pdfView, key: scrollKey)
+    }
+
+    static func dismantleNSView(_ nsView: PDFView, coordinator: Coordinator) {
+        coordinator.detach()
     }
 }
 

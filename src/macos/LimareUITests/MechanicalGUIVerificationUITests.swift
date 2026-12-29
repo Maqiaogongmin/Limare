@@ -238,31 +238,8 @@ final class MechanicalGUIVerificationUITests: XCTestCase {
         let settingsButton = app.descendants(matching: .any)["sidebar.settings"]
         XCTAssertTrue(settingsButton.waitForExistence(timeout: Self.standardTimeout), "sidebar.settings must exist")
         settingsButton.click()
-        let cuToggle = app.descendants(matching: .any)["settings.general.computerUse"]
-        XCTAssertTrue(cuToggle.waitForExistence(timeout: Self.standardTimeout), "settings.general.computerUse must exist in General Settings")
-    }
-
-    // MARK: - Batch F: Layer-2 App Approval Surface (AC-F12, AC-F13)
-
-    /// AC-F12, AC-F13: Mechanical GUI verification verifies the Layer-2 App Approval
-    /// surface identifiers exist and can be queried.
-    func testComputerUseAppApprovalMechanicalSurface() throws {
-        currentMethodName = "testComputerUseAppApprovalMechanicalSurface"
-        app.launch()
-
-        let window = app.windows.firstMatch
-        XCTAssertTrue(window.waitForExistence(timeout: Self.standardTimeout), "Main window must exist on launch")
-
-        // Query the elements by their stable verification identifiers
-        let appApprovalSheet = app.descendants(matching: .any)["computerUse.appApproval.sheet"]
-        let appName = app.descendants(matching: .any)["computerUse.appApproval.appName"]
-        let bundleID = app.descendants(matching: .any)["computerUse.appApproval.bundleID"]
-        let allowButton = app.descendants(matching: .any)["computerUse.appApproval.allowConversation"]
-        let blockButton = app.descendants(matching: .any)["computerUse.appApproval.blockConversation"]
-
-        // The sheet is not presented by default on launch
-        XCTAssertFalse(appApprovalSheet.exists, "Layer-2 App approval sheet should not be visible before an app control action is proposed")
-        _ = (appName, bundleID, allowButton, blockButton)
+        let settingsSurface = app.descendants(matching: .any)["settings.surface"]
+        XCTAssertTrue(settingsSurface.waitForExistence(timeout: Self.standardTimeout), "settings.surface must exist")
     }
 
     /// Captures an XCUIElement screenshot, writes PNG bytes to the transport data path,

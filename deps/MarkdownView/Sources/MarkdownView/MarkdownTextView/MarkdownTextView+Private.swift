@@ -96,8 +96,14 @@ extension MarkdownTextView {
                 codeView.previewAction = codePreviewHandler
                 codeView.actionProvider = codeBlockActionProvider
                 codeView.recognizesStandaloneFilePaths = recognizesStandaloneFilePaths
+                #if canImport(AppKit)
+                    codeView.textView.linkMenuProvider = linkMenuHandler
+                #endif
             } else if let tableView = view as? TableView {
                 tableView.linkHandler = linkHandler
+                #if canImport(AppKit)
+                    tableView.linkMenuHandler = linkMenuHandler
+                #endif
             }
         }
     }

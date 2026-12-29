@@ -76,4 +76,62 @@ final class ComposerDraftSynchronizationTests: XCTestCase {
         XCTAssertEqual(draft.text, "新文字")
         XCTAssertEqual(view.string, "新文字")
     }
+
+    func testScrollOverflowEdgesEvaluation() {
+        XCTAssertEqual(
+            ComposerScrollOverflowEdges.evaluate(visibleMinY: 0, visibleHeight: 200, documentHeight: 200),
+            .none
+        )
+        XCTAssertEqual(
+            ComposerScrollOverflowEdges.evaluate(visibleMinY: 0, visibleHeight: 200, documentHeight: 360),
+            ComposerScrollOverflowEdges(top: false, bottom: true)
+        )
+        XCTAssertEqual(
+            ComposerScrollOverflowEdges.evaluate(visibleMinY: 40, visibleHeight: 200, documentHeight: 360),
+            ComposerScrollOverflowEdges(top: true, bottom: true)
+        )
+        XCTAssertEqual(
+            ComposerScrollOverflowEdges.evaluate(visibleMinY: 160, visibleHeight: 200, documentHeight: 360),
+            ComposerScrollOverflowEdges(top: true, bottom: false)
+        )
+    }
+
+    func testScrollEdgeFadeStopsAndComposerFadeBounds() {
+        XCTAssertLessThanOrEqual(AppLayout.composerScrollEdgeFade, 12)
+        let invertedStops = AppLayout.scrollEdgeFadeStops(color: .white, inverted: true)
+        XCTAssertEqual(invertedStops.count, 5)
+        let expectedOpacities: [Double] = [1.0, 0.56, 0.25, 0.06, 0.0]
+        for (stop, expected) in zip(invertedStops, expectedOpacities) {
+            let nsColor = NSColor(stop.color).usingColorSpace(.sRGB)
+            XCTAssertEqual(Double(nsColor?.alphaComponent ?? -1), expected, accuracy: 0.01)
+        }
+    }
+
+    func testDeferredHeightMeasurementCoalescesAndRunsNextMainTurn() async {
+        let draft = Draft()
+        var reported: [CGFloat] = []
+        let editor = NativeDraftTextViewRepresentable(
+            text: Binding(get: { draft.text }, set: { draft.text = $0 }),
+            placeholder: "", font: .systemFont(ofSize: 14), onFilesDropped: nil,
+            onSend: {}, onFocusChange: { _ in }, onContentHeightChange: { reported.append($0) },
+            onMenuKey: nil, focusToken: 0
+        )
+        let coordinator = editor.makeCoordinator()
+        let scrollView = NSScrollView(frame: NSRect(x: 0, y: 0, width: 320, height: 60))
+        let view = NativeAppKitDraftTextView(usingTextLayoutManager: true)
+        view.frame = NSRect(x: 0, y: 0, width: 320, height: 60)
+        scrollView.documentView = view
+        coordinator.scrollView = scrollView
+        coordinator.textView = view
+        view.delegate = coordinator
+        view.onMarkedTextChange = { [weak coordinator] in coordinator?.markedTextDidChange() }
+
+        view.setMarkedText("测试输入", selectedRange: NSRange(location: 4, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+        coordinator.scheduleMeasureAndReportHeight(scrollSelectionToVisible: true)
+        XCTAssertTrue(reported.isEmpty)
+
+        await nextMainTurn()
+        await nextMainTurn()
+        XCTAssertEqual(reported.count, 1)
+    }
 }

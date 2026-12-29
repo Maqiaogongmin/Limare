@@ -1,6 +1,8 @@
 import Foundation
 
 enum ContextCompactionSourceBuilder {
+    private static let targetSummaryCharacters = max(1_000, (ContextLifecycle.maximumSummaryCharacters * 3) / 4)
+
     static let systemPrompt: String = """
     You are the Limare Context Compactor. Your task is to produce a concise, high-fidelity structured summary of the earlier conversation history provided below.
 
@@ -17,7 +19,8 @@ enum ContextCompactionSourceBuilder {
        - For completed mutation tools (e.g. `file_write`, `file_edit`, `shell_execute`), keep the exact tool name and `[completed]` (e.g. `file_edit [completed]: ...`).
     6. Never include secrets, API keys, bearer tokens, or sensitive credentials in your summary.
     7. Do not include reasoning traces, scratchpad blocks, or thoughts in the summary; output only the structured Markdown summary.
-    8. Format your summary in clean structured Markdown with these sections:
+    8. Keep the entire summary strictly under \(ContextLifecycle.maximumSummaryCharacters) characters (target at most \(targetSummaryCharacters) characters). When updating a previous summary, consolidate and prune superseded intermediate details rather than appending indefinitely.
+    9. Format your summary in clean structured Markdown with these sections:
     ### Goals & Context
     ### Key Decisions & Constraints
     ### External State & Files

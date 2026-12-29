@@ -5,13 +5,32 @@ struct SidebarView: View {
     @Environment(WindowSession.self) private var window
     @State private var isCreatingProject = false
     @State private var searchText = ""
+    @State private var searchResults: ConversationSearchResults?
+    @State private var lastSearchedQuery = ""
+
+    private struct SearchTaskKey: Equatable {
+        let query: String
+        let revision: Int
+    }
+
+    private var searchTaskKey: SearchTaskKey {
+        let query = trimmedSearchQuery
+        return SearchTaskKey(
+            query: query,
+            revision: query.isEmpty ? 0 : appState.conversations.catalogRevision
+        )
+    }
+
+    private var trimmedSearchQuery: String {
+        searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
 
     var body: some View {
         VStack(spacing: 0) {
             topBar
 
             List {
-                if !searchText.isEmpty {
+                if !trimmedSearchQuery.isEmpty {
                     searchResultsSection
                 } else {
                     if appState.conversations.hasPinnedItems {
@@ -41,6 +60,31 @@ struct SidebarView: View {
         .navigationTitle("Limare")
         .sheet(isPresented: $isCreatingProject) {
             CreateProjectSheet()
+        }
+        .task(id: searchTaskKey) {
+            let trimmed = searchTaskKey.query
+            guard !trimmed.isEmpty else {
+                searchResults = nil
+                lastSearchedQuery = ""
+                return
+            }
+            let queryChanged = trimmed != lastSearchedQuery
+            if queryChanged {
+                try? await Task.sleep(for: .milliseconds(80))
+                guard !Task.isCancelled else { return }
+            }
+            let projects = appState.conversations.projects
+            let conversations = appState.conversations.conversations
+            let computed = await Task.detached(priority: .userInitiated) {
+                ConversationSearch.search(
+                    query: trimmed,
+                    projects: projects,
+                    conversations: conversations
+                )
+            }.value
+            guard !Task.isCancelled else { return }
+            lastSearchedQuery = trimmed
+            searchResults = computed
         }
     }
 
@@ -119,23 +163,28 @@ struct SidebarView: View {
 
     @ViewBuilder
     private var searchResultsSection: some View {
-        let results = appState.conversations.searchResults(query: searchText)
-        if results.projects.isEmpty && results.conversations.isEmpty {
-            Section {
-                SidebarEmptyState(message: "No results for \"\(searchText)\"")
-            }
-        } else {
-            if !results.projects.isEmpty {
-                Section("Projects") {
-                    ForEach(results.projects) { project in
-                        ProjectRow(project: project)
+        if let results = searchResults {
+            if results.isEmpty {
+                Section {
+                    SidebarEmptyState(message: "No results for \"\(trimmedSearchQuery)\"")
+                }
+            } else {
+                if !results.projects.isEmpty {
+                    Section("Projects") {
+                        ForEach(results.projects) { project in
+                            ProjectRow(project: project)
+                        }
                     }
                 }
-            }
-            if !results.conversations.isEmpty {
-                Section("Conversations") {
-                    ForEach(results.conversations) { conv in
-                        ConversationRow(conversation: conv)
+                if !results.conversations.isEmpty {
+                    Section("Conversations") {
+                        ForEach(results.conversations) { hit in
+                            ConversationRow(
+                                conversation: hit.conversation,
+                                searchHit: hit,
+                                searchTokens: results.tokens
+                            )
+                        }
                     }
                 }
             }

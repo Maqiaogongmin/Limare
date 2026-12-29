@@ -195,4 +195,21 @@ final class ShellObservabilityTests: XCTestCase {
         XCTAssertFalse(reducedTools[0].output.hasPrefix("[TOOL RESULT OFFLOADED]"))
         XCTAssertTrue(reducedTools[1].output.hasPrefix("[TOOL RESULT OFFLOADED]"))
     }
+
+    func testShellRunnerAllowsUnmatchedGlobsWithNonomatch() async throws {
+        let pattern = "/no-such-limare-glob-test/*.xyz"
+        let request = ShellExecutionRequest(
+            command: "printf '%s' \(pattern)",
+            cwd: URL(fileURLWithPath: NSTemporaryDirectory()),
+            timeoutSeconds: 5,
+            unconfined: true
+        )
+        var final: ShellExecutionResult?
+        for try await event in ShellRunner().stream(request) {
+            if case .finished(let result) = event { final = result }
+        }
+        let result = try XCTUnwrap(final)
+        XCTAssertEqual(result.exitCode, 0)
+        XCTAssertEqual(result.stdout, pattern)
+    }
 }

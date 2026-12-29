@@ -1316,6 +1316,97 @@ final class MarkdownViewIntegrationTests: XCTestCase {
         XCTAssertTrue(LimareMarkdownInteractionProbe.hasSelection(at: plainTextPoint, in: window))
         XCTAssertFalse(LimareMarkdownInteractionProbe.hasSelection(at: outsideLabelPoint, in: window))
     }
+
+    func testRightClickContextMenuForExplicitFileLinkAndWebLink() throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("limare-menu-\(UUID())")
+        let subDir = tempDir.appendingPathComponent("limare-日常阅读与写作")
+        try FileManager.default.createDirectory(at: subDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let file = subDir.appendingPathComponent("公众号选题报告会 2026-12-17.md")
+        try "hello".write(to: file, atomically: true, encoding: .utf8)
+        let encodedPath = "\(subDir.path)/公众号选题报告会%202026-12-17.md"
+
+        let view = LimareStreamView()
+        let theme = LimareMarkdownRepresentable.makeThemeFromPreferences()
+        let source = "报告写好了：[公众号选题报告会 2026-12-17.md](\(encodedPath))，参考 [官网](https://example.com)。"
+        LimareMarkdownRepresentable.Coordinator().apply(
+            source: source,
+            profile: .chat(isStreaming: false, messageId: "context-menu-test"),
+            theme: theme,
+            to: view,
+            isInitial: true
+        )
+        let size = view.boundingSize(for: 520)
+        view.frame = NSRect(origin: .zero, size: CGSize(width: 520, height: max(size.height, 44)))
+        let window = NSWindow(contentRect: view.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = view
+        view.layoutSubtreeIfNeeded()
+        defer { window.close() }
+
+        let label = view.textLabelView
+        let fullText = label.attributedText.string as NSString
+        let fileRange = fullText.range(of: "公众号选题报告会")
+        let webRange = fullText.range(of: "官网")
+        XCTAssertNotEqual(fileRange.location, NSNotFound)
+        XCTAssertNotEqual(webRange.location, NSNotFound)
+
+        func rightClickMenu(at range: NSRange) throws -> NSMenu {
+            let layoutRect = try XCTUnwrap(label.textLayout.rects(for: range).first)
+            let viewRect = label.viewRect(fromLayoutRect: layoutRect)
+            let pointInLabel = NSPoint(x: viewRect.midX, y: viewRect.midY)
+            let pointInWindow = label.convert(pointInLabel, to: nil)
+            let event = try XCTUnwrap(NSEvent.mouseEvent(
+                with: .rightMouseDown,
+                location: pointInWindow,
+                modifierFlags: [],
+                timestamp: 0,
+                windowNumber: window.windowNumber,
+                context: nil,
+                eventNumber: 0,
+                clickCount: 1,
+                pressure: 1
+            ))
+            return try XCTUnwrap(label.menu(for: event))
+        }
+
+        let fileMenu = try rightClickMenu(at: fileRange)
+        XCTAssertEqual(fileMenu.items.map(\.title), [
+            String(localized: "Open File"),
+            String(localized: "Reveal in Finder"),
+            String(localized: "Copy Path"),
+        ])
+        XCTAssertTrue(fileMenu.items[0].isEnabled)
+        XCTAssertTrue(fileMenu.items[1].isEnabled)
+
+        var openedFileURL: URL?
+        view.openFileLink = { openedFileURL = $0 }
+        let openItem = fileMenu.items[0]
+        if let action = openItem.action, let target = openItem.target {
+            _ = target.perform(action, with: openItem)
+        }
+        XCTAssertEqual(openedFileURL, file.standardizedFileURL)
+
+        let copyItem = fileMenu.items[2]
+        if let action = copyItem.action, let target = copyItem.target {
+            _ = target.perform(action, with: copyItem)
+        }
+        XCTAssertEqual(NSPasteboard.general.string(forType: .string), file.standardizedFileURL.path)
+
+        let webMenu = try rightClickMenu(at: webRange)
+        XCTAssertEqual(webMenu.items.map(\.title), [
+            String(localized: "Open Link"),
+            String(localized: "Copy Link"),
+        ])
+        var openedWebURL: URL?
+        view.openFileLink = { openedWebURL = $0 }
+        let openWebItem = webMenu.items[0]
+        if let action = openWebItem.action, let target = openWebItem.target {
+            _ = target.perform(action, with: openWebItem)
+        }
+        XCTAssertEqual(openedWebURL, URL(string: "https://example.com"))
+    }
 }
 
 extension LimareMarkdownRepresentable {

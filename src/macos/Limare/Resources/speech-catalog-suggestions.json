@@ -172,6 +172,12 @@
         { "id": "Sunny", "label": "Sunny — Sichuan" }
       ]
     },
+    "deepseek": {
+      "tts_voices": [
+        { "id": "stella", "label": "Stella — Female (Default)" },
+        { "id": "tide", "label": "Tide — Male" }
+      ]
+    },
     "fish-audio": {
       "tts_models": [
         "s2.1-pro",

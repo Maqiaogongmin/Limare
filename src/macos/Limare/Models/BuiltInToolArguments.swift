@@ -76,7 +76,8 @@ struct EditArguments: Decodable, Sendable {
     var resolvedHunks: [EditHunk] {
         guard !hasPartialTopLevelPair else { return [] }
         var result: [EditHunk] = []
-        if let oldText, let newText {
+        let hasEdits = edits?.isEmpty == false
+        if let oldText, let newText, !(hasEdits && oldText.isEmpty && newText.isEmpty) {
             result.append(EditHunk(oldText: oldText, newText: newText, replaceAll: replaceAll))
         }
         if let edits {

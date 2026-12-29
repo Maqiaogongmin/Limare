@@ -51,13 +51,14 @@ final class RemoteSessionHub: RemoteSessionEndpoint {
     private let runs: ConversationRunCoordinator
     private let interaction: ConversationInteractionService
     private let permissions: PermissionStore
-    private let appAuthorization: ComputerUseAppAuthorizationStore
     private let userQuestions: UserQuestionStore?
     private let runtimeEvents: RuntimeEventStore
     private let providers: ProviderStore
     private let modelGroups: ModelGroupStore?
     private let attachments: AttachmentStore
     private let artifacts: ArtifactStore?
+    private let undoJournal: UndoJournalStore?
+    private let subagents: SubagentStore?
     /// The Mac's attachment import (ChatStore), for a file the transport has written.
     private let importUpload: @MainActor (URL, UUID?) async throws -> ChatAttachment
     private let logs: DebugLogStore
@@ -84,13 +85,14 @@ final class RemoteSessionHub: RemoteSessionEndpoint {
         runs: ConversationRunCoordinator,
         interaction: ConversationInteractionService,
         permissions: PermissionStore,
-        appAuthorization: ComputerUseAppAuthorizationStore,
         userQuestions: UserQuestionStore? = nil,
         runtimeEvents: RuntimeEventStore,
         providers: ProviderStore,
         modelGroups: ModelGroupStore?,
         attachments: AttachmentStore,
         artifacts: ArtifactStore? = nil,
+        undoJournal: UndoJournalStore? = nil,
+        subagents: SubagentStore? = nil,
         importUpload: @escaping @MainActor (URL, UUID?) async throws -> ChatAttachment,
         logs: DebugLogStore
     ) {
@@ -98,13 +100,14 @@ final class RemoteSessionHub: RemoteSessionEndpoint {
         self.runs = runs
         self.interaction = interaction
         self.permissions = permissions
-        self.appAuthorization = appAuthorization
         self.userQuestions = userQuestions
         self.runtimeEvents = runtimeEvents
         self.providers = providers
         self.modelGroups = modelGroups
         self.attachments = attachments
         self.artifacts = artifacts
+        self.undoJournal = undoJournal
+        self.subagents = subagents
         self.importUpload = importUpload
         self.logs = logs
     }
@@ -169,6 +172,7 @@ final class RemoteSessionHub: RemoteSessionEndpoint {
         guard let client = clients[connection.id] else { return }
         logs.info("Remote", "Command \(frame.command.name)")
         let reply: (error: String?, admission: String?, conversationID: UUID?)
+        var searchResult: RemoteSearchResults? = nil
         switch frame.command {
         case .openConversation(let id):
             guard let record = visibleRecord(id) else {
@@ -176,6 +180,9 @@ final class RemoteSessionHub: RemoteSessionEndpoint {
                 break
             }
             client.openConversationID = id
+            if !runs.isActive(conversationID: id) {
+                refreshContextUsagePreview(for: record)
+            }
             let bytes = sendSnapshot(of: record, to: client)
             logs.info("Remote", "Sent the latest \(client.sentMessages.count) messages, \(bytes / 1024) KB.")
             reply = (nil, nil, id)
@@ -216,6 +223,33 @@ final class RemoteSessionHub: RemoteSessionEndpoint {
             // A phone should not change which conversation is selected on the Mac.
             conversations.restoreConversation(id: id, select: false)
             reply = (nil, nil, id)
+        case .searchConversations(let query, let includeArchived):
+            let computed = includeArchived
+                ? ConversationSearch.searchArchived(
+                    query: query,
+                    projects: conversations.projects,
+                    conversations: conversations.conversations
+                )
+                : ConversationSearch.search(
+                    query: query,
+                    projects: conversations.projects,
+                    conversations: conversations.conversations
+                )
+            searchResult = RemoteSearchResults(
+                query: computed.query,
+                tokens: computed.tokens,
+                projectIDs: computed.projects.map(\.id),
+                hits: computed.conversations.map {
+                    RemoteSearchHit(
+                        conversationID: $0.conversation.id,
+                        matchedTitle: $0.matchedTitle,
+                        matchedMessageID: $0.matchedMessageID,
+                        snippet: $0.snippet,
+                        matchCount: $0.matchCount
+                    )
+                }
+            )
+            reply = (nil, nil, nil)
         case .submit(let conversationID, let projectID, let text, let mode, let attachmentIDs, let model, let thinking):
             reply = submit(conversationID: conversationID, projectID: projectID, text: text, mode: mode,
                            attachmentIDs: attachmentIDs, model: model, thinking: thinking, from: client)
@@ -226,6 +260,7 @@ final class RemoteSessionHub: RemoteSessionEndpoint {
                     return "modelNotAvailable"
                 }
                 conversations.setConversationModelSource(id: record.id, source: source)
+                runs.refreshContextUsagePreview(conversationID: record.id, modelSource: source)
                 return nil
             }
         case .setThinking(let id, let level):
@@ -251,7 +286,7 @@ final class RemoteSessionHub: RemoteSessionEndpoint {
             reply = withRecord(id) { runs.resumeQueue(conversationID: id) }
         case .clearQueue(let id):
             reply = withRecord(id) { runs.clearQueue(conversationID: id) }
-        case .resolveApproval(let kind, let id, let approved):
+        case .resolveApproval(let kind, let id, let approved, let rememberMCPTool, let rememberBrowserSite):
             // Only the request the user is being shown can be answered, as on the Mac.
             switch kind {
             case .tool:
@@ -259,15 +294,15 @@ final class RemoteSessionHub: RemoteSessionEndpoint {
                     reply = ("approvalNotPending", nil, nil)
                     break
                 }
-                permissions.resolvePendingApproval(id: id, approved: approved)
+                permissions.resolvePendingApproval(
+                    id: id,
+                    approved: approved,
+                    rememberMCPTool: rememberMCPTool,
+                    rememberBrowserSite: rememberBrowserSite
+                )
                 reply = (nil, nil, nil)
             case .app:
-                guard appAuthorization.pendingApproval?.id == id else {
-                    reply = ("approvalNotPending", nil, nil)
-                    break
-                }
-                appAuthorization.resolvePendingApproval(id: id, approved: approved)
-                reply = (nil, nil, nil)
+                reply = ("approvalNotPending", nil, nil)
             }
         case .answerQuestion(let id, let skip, let answers):
             // The store checks the card and the answers, the same as for the Mac card.
@@ -286,7 +321,7 @@ final class RemoteSessionHub: RemoteSessionEndpoint {
             }
         }
         send(.commandResult(requestID: frame.requestID, ok: reply.error == nil, error: reply.error,
-                            admission: reply.admission, conversationID: reply.conversationID), to: client)
+                            admission: reply.admission, conversationID: reply.conversationID, search: searchResult), to: client)
     }
 
     // MARK: - Flushing
@@ -361,6 +396,7 @@ final class RemoteSessionHub: RemoteSessionEndpoint {
                 sendSnapshot(of: record, to: client)
             } else {
                 flushRunState(record.id, to: client)
+                flushSettings(record, to: client)
             }
             return
         }
@@ -378,15 +414,19 @@ final class RemoteSessionHub: RemoteSessionEndpoint {
         }
         client.sentMessages = messages
         flushRunState(record.id, to: client)
-        let settings = settings(for: record)
-        if settings != client.sentSettings {
-            client.sentSettings = settings
-            send(.conversationSettings(conversationID: record.id, settings: settings), to: client)
-        }
+        flushSettings(record, to: client)
         let compactions = compactions(for: record)
         if compactions != client.sentCompactions {
             client.sentCompactions = compactions
             send(.conversationCompactions(conversationID: record.id, compactions: compactions), to: client)
+        }
+    }
+
+    private func flushSettings(_ record: ConversationRecord, to client: Client) {
+        let settings = settings(for: record)
+        if settings != client.sentSettings {
+            client.sentSettings = settings
+            send(.conversationSettings(conversationID: record.id, settings: settings), to: client)
         }
     }
 
@@ -454,9 +494,11 @@ final class RemoteSessionHub: RemoteSessionEndpoint {
             _ = runs.queuedInputs
             _ = runs.isQueueSuspended
             _ = runs.compactions
+            _ = runs.contextUsage
+            _ = undoJournal?.journals
+            _ = subagents?.tasks
             for id in runs.activeRuns.keys { _ = runs.isPausing(conversationID: id) }
             _ = permissions.pendingApproval
-            _ = appAuthorization.pendingApproval
             _ = userQuestions?.pending
             _ = runtimeEvents.eventsByRun
             // Everything the project list and the model menu are computed from.
@@ -576,6 +618,18 @@ final class RemoteSessionHub: RemoteSessionEndpoint {
             toolCallTarget: { call in
                 ToolCallFileTargetResolver.resolveTargetURL(for: call, in: workspace)
                     .flatMap { FileManager.default.fileExists(atPath: $0.path) ? $0 : nil }
+            },
+            changeNoticePaths: { [undoJournal] call in
+                ToolCallChangeTruth.notice(
+                    toolState: call.state,
+                    providerCallID: call.providerCallID,
+                    records: undoJournal?.records(for: conversationID) ?? []
+                )?.paths ?? []
+            },
+            subagentTasks: { [subagents] call in
+                guard let subagents else { return [] }
+                return SubagentTaskPresentation.resolveTasks(for: call, conversationID: conversationID, store: subagents)
+                    .map(RemoteProjection.subagentTask)
             }
         )
     }
@@ -654,12 +708,19 @@ final class RemoteSessionHub: RemoteSessionEndpoint {
             conversation: record, modelSource: source, providers: providers.providers, modelGroups: modelGroups))
     }
 
+    private func refreshContextUsagePreview(for record: ConversationRecord) {
+        if let source = ModelChoiceCatalog.currentModelSource(conversation: record, modelGroups: modelGroups, providers: providers) {
+            runs.refreshContextUsagePreview(conversationID: record.id, modelSource: source)
+        }
+    }
+
     private func settings(for record: ConversationRecord) -> RemoteConversationSettings {
         let source = ModelChoiceCatalog.currentModelSource(conversation: record, modelGroups: modelGroups, providers: providers)
         return RemoteConversationSettings(
             model: source.map(RemoteProjection.modelRef),
             modelLabel: ModelChoiceCatalog.shortLabel(for: source, modelGroups: modelGroups, providers: providers.providers),
-            thinking: thinking(for: record)
+            thinking: thinking(for: record),
+            contextUsage: RemoteProjection.contextUsage(runs.contextUsage[record.id])
         )
     }
 
@@ -705,7 +766,6 @@ final class RemoteSessionHub: RemoteSessionEndpoint {
             badge = .running
         }
         let waiting = permissions.pendingApproval?.conversationID == record.id
-            || appAuthorization.pendingApproval?.conversationID == record.id
         return RemoteProjection.summary(
             record,
             projectName: conversations.project(for: record)?.name,
@@ -717,12 +777,18 @@ final class RemoteSessionHub: RemoteSessionEndpoint {
 
     private func currentRunState(_ conversationID: UUID) -> RemoteRunState {
         let run = runs.run(for: conversationID)
+        let queuedPreview = RemoteProjection.queuedPreview(runs.queuedInputs[conversationID]?.first?.message.content)
+        let planItems: [RemotePlanItem] = runs.isActive(conversationID: conversationID)
+            ? RemoteProjection.planItems(TranscriptTurnGrouping.currentPlan(in: runs.conversationMessages(for: conversationID)))
+            : []
         return RemoteProjection.runState(
             run,
             isPausing: runs.isPausing(conversationID: conversationID),
             statusText: run.map { runtimeEvents.trace(for: $0.id).currentStatus },
             queuedCount: runs.queuedInputCount(for: conversationID),
-            queueHeld: runs.isQueueHeld(for: conversationID)
+            queueHeld: runs.isQueueHeld(for: conversationID),
+            queuedPreview: queuedPreview,
+            planItems: planItems
         )
     }
 
@@ -732,17 +798,10 @@ final class RemoteSessionHub: RemoteSessionEndpoint {
         return userQuestions.pending.values.sorted { $0.presentedAt < $1.presentedAt }.map(RemoteProjection.question)
     }
 
-    /// Both approval owners' presented requests, the Computer Use app first (as the Mac shows them).
+    /// Presented approval requests.
     private func currentApprovals() -> [RemoteApproval] {
-        var approvals: [RemoteApproval] = []
-        if let app = appAuthorization.pendingApproval {
-            let title = conversations.conversations.first { $0.id == app.conversationID }?.title
-            approvals.append(RemoteProjection.approval(app, conversationTitle: title))
-        }
-        if let tool = permissions.pendingApproval {
-            approvals.append(RemoteProjection.approval(tool))
-        }
-        return approvals
+        guard let tool = permissions.pendingApproval else { return [] }
+        return [RemoteProjection.approval(tool)]
     }
 
     private static func reply(for admission: ConversationInteractionService.Admission) -> (error: String?, admission: String?, conversationID: UUID?) {

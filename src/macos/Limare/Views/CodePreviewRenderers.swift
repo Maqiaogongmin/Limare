@@ -47,6 +47,7 @@ struct CodeLineIndex: Equatable {
 /// gutter. Code lines never wrap and the text scrolls both ways while the gutter stays put;
 /// prose sources (Markdown) wrap to the width, numbered by their source lines.
 struct CodePreviewTextView: View {
+    @Environment(\.filePreviewScrollKey) private var scrollKey
     let code: String
     let language: String
     let wrapsLines: Bool
@@ -63,7 +64,8 @@ struct CodePreviewTextView: View {
             language: language,
             wrapsLines: wrapsLines,
             codePointSize: CGFloat(TypographyPreferences.shared.codeSize),
-            conversationPointSize: CGFloat(TypographyPreferences.shared.conversationSize)
+            conversationPointSize: CGFloat(TypographyPreferences.shared.conversationSize),
+            scrollKey: scrollKey
         )
     }
 }
@@ -74,11 +76,14 @@ private struct CodePreviewTextRepresentable: NSViewRepresentable {
     let wrapsLines: Bool
     let codePointSize: CGFloat
     let conversationPointSize: CGFloat
+    let scrollKey: String?
 
+    @MainActor
     final class Coordinator {
         var renderedCode: String?
         var renderedLanguage: String?
         var renderedPointSize: CGFloat?
+        let scrollRestorer = NSScrollViewScrollRestorer()
     }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -115,6 +120,7 @@ private struct CodePreviewTextRepresentable: NSViewRepresentable {
         scrollView.rulersVisible = true
 
         apply(to: textView, ruler: ruler, coordinator: context.coordinator)
+        context.coordinator.scrollRestorer.attach(to: scrollView, key: scrollKey)
         return scrollView
     }
 
@@ -122,6 +128,11 @@ private struct CodePreviewTextRepresentable: NSViewRepresentable {
         guard let textView = scrollView.documentView as? NSTextView,
               let ruler = scrollView.verticalRulerView as? LineNumberRulerView else { return }
         apply(to: textView, ruler: ruler, coordinator: context.coordinator)
+        context.coordinator.scrollRestorer.attach(to: scrollView, key: scrollKey)
+    }
+
+    static func dismantleNSView(_ nsView: NSScrollView, coordinator: Coordinator) {
+        coordinator.scrollRestorer.detach()
     }
 
     private func apply(to textView: NSTextView, ruler: LineNumberRulerView, coordinator: Coordinator) {

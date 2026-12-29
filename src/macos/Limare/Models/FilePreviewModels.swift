@@ -138,31 +138,8 @@ public struct FileTreeNode: Identifiable, Equatable, Sendable {
         self.children = children
         if let sfSymbol {
             self.sfSymbol = sfSymbol
-        } else if isDirectory {
-            self.sfSymbol = "folder.fill"
         } else {
-            self.sfSymbol = Self.defaultSymbol(for: url.pathExtension)
-        }
-    }
-
-    public static func defaultSymbol(for ext: String) -> String {
-        switch ext.lowercased() {
-        case "md", "markdown":
-            return "doc.text"
-        case "swift", "py", "js", "ts", "tsx", "jsx", "rs", "go", "rb", "java", "kt", "c", "cpp", "h", "hpp", "sh", "css":
-            return "chevron.left.forwardslash.chevron.right"
-        case "json", "yaml", "yml", "xml", "toml":
-            return "curlybraces"
-        case "txt", "log":
-            return "doc.plaintext"
-        case "png", "jpg", "jpeg", "webp", "gif", "svg":
-            return "photo"
-        case "pdf":
-            return "doc.richtext"
-        case "html", "htm":
-            return "globe"
-        default:
-            return "doc"
+            self.sfSymbol = isDirectory ? "folder.fill" : "doc"
         }
     }
 }
